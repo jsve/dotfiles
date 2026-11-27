@@ -128,6 +128,29 @@ verify_grub_llm:
 
 ### clanker boxes: sandboxed coding-agent VMs (Incus + NixOS guests)
 
+# Shell function for the recipes that size boxes. `box_resources <name>` prints the CPUs,
+# GiB of memory and GiB of disk that the box declares in the published copy of this repo
+# (hosts/vms/clanker-boxes/resources.nix, overridden by boxes/<name>.nix), or the base
+# values for a box with no file. It reads the published copy, not this checkout, so a
+# box is sized by the same configuration that it applies.
+_clanker_box_resources := '''
+box_resources() {
+  local flake=/var/lib/clanker-boxes/share/dotfiles
+  if [[ ! "$1" =~ ^[A-Za-z0-9-]+$ ]]; then
+    echo "Error: '$1' is not a valid box name (letters, digits and '-')." >&2
+    return 1
+  fi
+  if [ ! -e "$flake/flake.nix" ]; then
+    echo "Error: nothing is published yet. Run: just flowdora clanker-publish" >&2
+    return 1
+  fi
+  nix --extra-experimental-features 'nix-command flakes' eval --raw \
+    "path:$flake#nixosConfigurations" --apply "c:
+      let r = (c.\"$1\" or c.clanker-boxes-base).config.clanker.resources;
+      in \"\${toString r.cpus} \${toString r.memoryGiB} \${toString r.diskGiB}\""
+}
+'''
+
 # Installs Incus from Fedora's repos (it is a root system service, so not managed by nix),
 # then creates the network ACL, bridge, storage pool and VM profile, and installs the
 # firewalld zone and policy that confine the bridge. All clanker recipes call incus
@@ -204,7 +227,7 @@ clanker-image config="clanker-boxes-base":
   sudo incus image import --alias "{{config}}" --reuse "$meta"/tarball/*.tar.xz "$image"/*.qcow2
   echo "✓ Imported image '{{config}}'. Launch with: just flowdora clanker-launch <name>"
 
-# Create and start a VM from an imported image
+[doc('Create and start a VM from an imported image, with the CPUs, memory and disk its configuration declares')]
 [group('clanker')]
 [linux]
 clanker-launch name image="clanker-boxes-base":
@@ -218,7 +241,17 @@ clanker-launch name image="clanker-boxes-base":
     echo "Note: the published configuration (${published:0:7}) is not this checkout's commit (${head:0:7})."
     echo "{{name}} will apply the published one. To publish this commit: just flowdora clanker-publish"
   fi
-  sudo incus launch "{{image}}" "{{name}}" --vm --profile clanker-box
+  {{_clanker_box_resources}}
+  resources="$(box_resources "{{name}}")"
+  read -r cpus memory disk <<<"$resources"
+  if ! nix --extra-experimental-features 'nix-command flakes' eval \
+      "path:/var/lib/clanker-boxes/share/dotfiles#nixosConfigurations" --apply 'c: c ? "{{name}}"' | grep -qx true; then
+    echo "Note: {{name}} has no file in hosts/vms/clanker-boxes/boxes/, so it gets the base configuration."
+  fi
+  # The box gets its own copy of the profile's root disk, at its own size.
+  sudo incus launch "{{image}}" "{{name}}" --vm --profile clanker-box \
+    --config limits.cpu="$cpus" --config limits.memory="${memory}GiB" --device root,size="${disk}GiB"
+  echo "✓ {{name}} runs with $cpus CPUs, ${memory}GiB memory and a ${disk}GiB disk."
   echo "Shell as the agent user: sudo incus exec {{name}} -- su - clanker"
 
 # Boxes never read this checkout or GitHub. They rebuild themselves from a root-owned
@@ -249,11 +282,12 @@ clanker-publish:
   fi
 
 # Each box also does this by itself when it starts, so stopped boxes need nothing:
-# they catch up with whatever is published the next time they boot.
-[doc('Publish this checkout, then have one running box (or all of them) rebuild itself from it now')]
+# they catch up with whatever is published the next time they boot. Their CPUs, memory
+# and disk are set first, for stopped boxes too (see clanker-resources).
+[doc('Publish this checkout, size the boxes, then have one running box (or all of them) rebuild itself from it now')]
 [group('clanker')]
 [linux]
-clanker-update name="": clanker-publish
+clanker-update name="": clanker-publish (clanker-resources name)
   #!/usr/bin/env bash
   set -uo pipefail
   # Without this, Ctrl-C only ends the command in progress and the loop carries on.
@@ -282,3 +316,55 @@ clanker-update name="": clanker-publish
     exit 1
   fi
   echo "✓ Updated:" $names
+
+# A box takes its values from its file in hosts/vms/clanker-boxes/boxes/, or from the
+# defaults in resources.nix. On a running box CPUs and memory change at once (lowering
+# memory can time out; run this again or stop the box first). A bigger disk on a running
+# box takes effect at its next `sudo incus restart <name>`. A disk is never shrunk.
+[doc('Publish this checkout, then give one box (or every box) the CPUs, memory and disk its configuration declares')]
+[group('clanker')]
+[linux]
+clanker-resources name="": clanker-publish
+  #!/usr/bin/env bash
+  set -euo pipefail
+  {{_clanker_box_resources}}
+  names="{{name}}"
+  if [ -z "$names" ]; then
+    names="$(sudo incus list --format csv --columns n type=virtual-machine)"
+  fi
+  if [ -z "$names" ]; then
+    echo "No boxes."
+    exit 0
+  fi
+  failed=""
+  for n in $names; do
+    if ! resources="$(box_resources "$n")"; then failed="$failed $n"; continue; fi
+    read -r cpus memory disk <<<"$resources"
+    if ! sudo incus config set "$n" limits.cpu="$cpus" limits.memory="${memory}GiB"; then
+      failed="$failed $n"; continue
+    fi
+    instance="$(sudo incus query "/1.0/instances/$n")"
+    current="$(jq -r '.expanded_devices.root.size // ""' <<<"$instance")"
+    disk_note=""
+    if [ "$current" = "${disk}GiB" ]; then
+      :
+    elif [[ "$current" =~ ^([0-9]+)GiB$ ]] && (( disk < BASH_REMATCH[1] )); then
+      disk_note=" (keeps its ${current} disk: a disk cannot shrink to ${disk}GiB)"
+      disk="${BASH_REMATCH[1]}"
+    else
+      # Until a box has its own root disk it uses the profile's, which cannot be
+      # changed per box: override copies it into the box, set changes the copy.
+      if jq -e '.devices.root' >/dev/null <<<"$instance"; then verb=set; else verb=override; fi
+      if ! sudo incus config device "$verb" "$n" root size="${disk}GiB"; then
+        failed="$failed $n"; continue
+      fi
+      if [ "$(jq -r .status <<<"$instance")" = Running ]; then
+        disk_note=" (the disk grows at the next restart: sudo incus restart $n)"
+      fi
+    fi
+    echo "✓ $n: $cpus CPUs, ${memory}GiB memory, ${disk}GiB disk$disk_note"
+  done
+  if [ -n "$failed" ]; then
+    echo "Error: could not size:$failed" >&2
+    exit 1
+  fi

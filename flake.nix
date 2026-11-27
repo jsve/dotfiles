@@ -73,14 +73,18 @@
         };
       };
 
-      # NixOS guests for sandboxed coding-agent VMs on JsFlowdora. A VM applies the entry
-      # named after its Incus instance and falls back to clanker-boxes-base, so giving a
-      # box its own setup means adding an entry here and launching a VM with that name.
+      # NixOS guests for sandboxed coding-agent VMs on JsFlowdora. Every file
+      # hosts/vms/clanker-boxes/boxes/<name>.nix declares a box called <name>: it builds on
+      # base.nix and overrides what that box needs, including its CPUs, memory and disk.
+      # A VM applies the entry named after its Incus instance and falls back to
+      # clanker-boxes-base when no file has its name.
       nixosConfigurations =
         let
+          inherit (nixpkgs) lib;
+          boxesDir = ./hosts/vms/clanker-boxes/boxes;
           mkClankerBox =
             modules:
-            nixpkgs.lib.nixosSystem {
+            lib.nixosSystem {
               system = "x86_64-linux";
               modules = [
                 home-manager.nixosModules.home-manager
@@ -88,13 +92,29 @@
               ]
               ++ modules;
             };
+          boxFiles = lib.filterAttrs (file: kind: kind == "regular" && lib.hasSuffix ".nix" file) (
+            lib.optionalAttrs (builtins.pathExists boxesDir) (builtins.readDir boxesDir)
+          );
+          mkNamedBox =
+            file: _:
+            let
+              name = lib.removeSuffix ".nix" file;
+            in
+            # The box finds its entry by its Incus instance name, which allows only these.
+            assert lib.assertMsg (
+              builtins.match "[A-Za-z0-9-]+" name != null && name != "clanker-boxes-base"
+            ) "boxes/${file}: a box name may only use letters, digits and '-', and cannot be clanker-boxes-base";
+            lib.nameValuePair name (mkClankerBox [
+              { networking.hostName = name; }
+              (boxesDir + "/${file}")
+            ]);
         in
         {
-          # Also the image new VMs start from (see `just flowdora clanker-image`).
+          # The image new VMs start from (see `just flowdora clanker-image`), and the
+          # configuration of any box that has no file in boxes/.
           clanker-boxes-base = mkClankerBox [ ];
-          # Example of a box with extras:
-          # robot1 = mkClankerBox [ { networking.hostName = "robot1"; } ./hosts/vms/clanker-boxes/robot1.nix ];
-        };
+        }
+        // lib.mapAttrs' mkNamedBox boxFiles;
     };
 
 }
