@@ -387,10 +387,16 @@ clanker-t3-pair name:
   #!/usr/bin/env bash
   set -euo pipefail
   guest_bin=/run/current-system/sw/bin
-  dns="$(sudo incus exec "{{name}}" -- "$guest_bin/tailscale" status --json \
-    | sudo incus exec "{{name}}" -- "$guest_bin/jq" -r '.Self.DNSName | rtrimstr(".")')"
-  if [[ ! "$dns" =~ ^[A-Za-z0-9.-]+$ ]]; then
-    echo "Error: {{name}} has no tailnet name. Join it first: just flowdora clanker-tailnet-join {{name}}" >&2
+  source "{{source_directory()}}/clanker-scripts/functions.sh"
+  n="$(select_boxes "{{name}}" running)"
+  if [ -z "$n" ]; then
+    echo "Error: {{name}} does not run. Start it first." >&2
     exit 1
   fi
-  sudo incus exec "{{name}}" -- su - clanker -c "t3 auth pairing create --base-url https://$dns/"
+  dns="$(sudo incus exec "$n" -- "$guest_bin/tailscale" status --json \
+    | sudo incus exec "$n" -- "$guest_bin/jq" -r '.Self.DNSName | rtrimstr(".")')"
+  if [[ ! "$dns" =~ ^[A-Za-z0-9.-]+$ ]]; then
+    echo "Error: $n has no tailnet name. Join it first: just flowdora clanker-tailnet-join $n" >&2
+    exit 1
+  fi
+  sudo incus exec "$n" -- su - clanker -c "t3 auth pairing create --base-url https://$dns/"
