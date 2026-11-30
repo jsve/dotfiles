@@ -30,8 +30,12 @@ profiles:
   - name: clanker-box
     description: Sandboxed coding-agent VM
     config:
-      limits.cpu: "8"
-      limits.memory: 16GiB
+      # Each box gets its own CPUs, memory and disk from its configuration
+      # (hosts/vms/clanker-boxes/resources.nix) through clanker-launch and
+      # clanker-resources. These equal the defaults there and only apply to a VM
+      # created some other way; without them Incus gives 1 CPU, 1GiB and 10GiB.
+      limits.cpu: "4"
+      limits.memory: 8GiB
       # The NixOS image is not signed for secure boot.
       security.secureboot: "false"
     devices:

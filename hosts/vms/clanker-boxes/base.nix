@@ -1,6 +1,7 @@
 # clanker-boxes-base: the shared NixOS guest for sandboxed coding-agent VMs.
 # Built into an Incus VM image by `just flowdora clanker-image` and run on JsFlowdora.
-# Per-VM (robot-named) configs in flake.nix build on this file and add their own packages.
+# Each named box has a file in boxes/ (see boxes/README.md) that builds on this one and
+# overrides what it needs, including the CPUs, memory and disk it gets (resources.nix).
 # Every box rebuilds itself from the copy of this repo that the host publishes into it
 # (see clanker-apply below), so the image only has to be good enough to boot and do that.
 #
@@ -22,6 +23,7 @@ in
   imports = [
     # Disk image, boot loader, DHCP networking and the Incus guest agent.
     "${modulesPath}/virtualisation/incus-virtual-machine.nix"
+    ./resources.nix
   ];
 
   networking.hostName = lib.mkDefault "clanker-box";
@@ -86,8 +88,8 @@ in
   # repo into a folder that Incus mounts read-only at ${hostShare}
   # (`just flowdora clanker-publish`). At boot, and whenever the host runs
   # `just flowdora clanker-update`, the box asks Incus for its own instance name and
-  # switches to nixosConfigurations.<that name>, or to clanker-boxes-base if the flake
-  # has no entry for it. A failed build leaves the running system untouched.
+  # switches to nixosConfigurations.<that name>, which its file in boxes/ declares.
+  # Without such a file, or when the build fails, the running system stays untouched.
   systemd.services.clanker-apply = {
     description = "Apply this box's NixOS configuration from the host's published copy";
     # Enabled like any boot service, but ordered after multi-user.target so that it
@@ -147,9 +149,11 @@ in
       fi
 
       flake="path:$share/dotfiles"
-      target="$(nix eval --raw "$flake#nixosConfigurations" \
-        --apply "c: if c ? \"$name\" then \"$name\" else \"clanker-boxes-base\"")"
-      echo "Applying $target at revision $revision to $name..."
+      if [ "$(nix eval "$flake#nixosConfigurations" --apply "c: c ? \"$name\"")" != true ]; then
+        echo "$name has no file in hosts/vms/clanker-boxes/boxes/; leaving the system as it is." >&2
+        exit 1
+      fi
+      echo "Applying $name at revision $revision..."
 
       # Clean up by count, not by age: a box may be switched off for months. Keep the
       # running system plus a few to roll back to (five in all once the new one is
@@ -158,7 +162,7 @@ in
       runuser -u clanker -- nix-env --delete-generations +4 \
         --profile /home/clanker/.local/state/nix/profiles/home-manager || true
 
-      nixos-rebuild switch --flake "$flake#$target"
+      nixos-rebuild switch --flake "$flake#$name"
 
       # Frees what only the dropped systems needed. It also removes anything else in
       # the store that nothing points at, such as packages fetched by `nix shell`.
