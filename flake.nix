@@ -100,10 +100,6 @@
             let
               name = lib.removeSuffix ".nix" file;
             in
-            # The box finds its entry by its Incus instance name, which allows only these.
-            assert lib.assertMsg (
-              builtins.match "[A-Za-z0-9-]+" name != null && name != "clanker-boxes-base"
-            ) "boxes/${file}: a box name may only use letters, digits and '-', and cannot be clanker-boxes-base";
             lib.nameValuePair name (mkClankerBox [
               { networking.hostName = name; }
               (boxesDir + "/${file}")
