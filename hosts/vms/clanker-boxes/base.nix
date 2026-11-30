@@ -18,6 +18,10 @@
 let
   # Where the Incus profile mounts the host's published folder, read-only.
   hostShare = "/mnt/host";
+  # T3 Code's headless server, which the desktop app pairs with. Pinned in pkgs/t3-server.
+  t3-server = pkgs.callPackage ../../../pkgs/t3-server { };
+  # Local port of the T3 server; the Tailscale route points to it.
+  t3Port = 3773;
 in
 {
   imports = [
@@ -64,9 +68,7 @@ in
     ++ (with pkgs; [
       git
       codex
-      # T3 Code's headless server (`t3 serve`), which the desktop app pairs with. It
-      # finds claude and codex on PATH and uses their own logins. Pinned in pkgs/t3-server.
-      (callPackage ../../../pkgs/t3-server { })
+      t3-server
       # Same signed-manifest pin as home/modules/claude-code.
       (claude-code.override {
         manifest = lib.importJSON ../../../home/modules/claude-code/manifest.json;
@@ -80,9 +82,75 @@ in
   # T3 Code sends usage telemetry by default; this is its documented opt-out.
   environment.variables.T3CODE_TELEMETRY_ENABLED = "false";
 
-  # The only way in from outside: the VM joins the tailnet as its own tagged device.
-  # It is not joined yet at first boot; that needs an auth key supplied at runtime.
+  # Tailnet access. The box is joined by `just flowdora clanker-tailnet-join`.
+  # TODO(verify): no test has run on a box for anything in this section.
   services.tailscale.enable = true;
+
+  # No firewall port is opened for Tailscale Serve, and none is needed. tailscaled takes
+  # tailnet TCP to a Serve port into its own userspace stack and never writes those
+  # packets to tailscale0, so the firewall of the box never sees them:
+  # https://github.com/tailscale/tailscale/blob/v1.104.6/wgengine/netstack/netstack.go#L1281-L1306
+  # https://github.com/tailscale/tailscale/blob/v1.104.6/wgengine/netstack/netstack.go#L1472-L1513
+  # The certificate comes by ACME DNS-01 through the Tailscale control server, so there
+  # is no inbound port 80 either:
+  # https://github.com/tailscale/tailscale/blob/v1.104.6/feature/acme/cert.go#L258-L261
+  # Read in the source at the version nixpkgs ships here; not yet tested on a box.
+
+  # Makes the HTTPS route from the tailnet to the T3 server. Started by the join recipe
+  # as root, so that the agent user needs no Tailscale operator right.
+  # TODO(verify): that a route made by root stays after a restart of the box.
+  #   Reference: https://tailscale.com/kb/1242/tailscale-serve
+  # TODO(verify): that a user who is not root and not operator cannot change Tailscale
+  #   (up, login, logout, set, serve). Reference (not pinned to a commit):
+  #   https://github.com/tailscale/tailscale/blob/main/ipn/ipnserver/server.go
+  systemd.services.clanker-tailnet-serve = {
+    description = "Publish the T3 server on the tailnet over HTTPS";
+    after = [ "tailscaled.service" ];
+    serviceConfig.Type = "oneshot";
+    # The same command that T3 runs itself when it has the operator right:
+    # https://github.com/pingdotgg/t3code/blob/ca81b7b97a1c4b91e5ac25768d0f6629f37732fd/packages/tailscale/src/tailscale.ts#L466-L485
+    serviceConfig.ExecStart = "${config.services.tailscale.package}/bin/tailscale serve --bg --https=443 http://127.0.0.1:${toString t3Port}";
+  };
+
+  # The T3 server, as the agent user. T3's own installer (`t3 up`) writes a systemd user
+  # unit; this is a system unit so that NixOS declares it.
+  # TODO(verify): every setting below against the unit that T3 generates:
+  #   https://github.com/pingdotgg/t3code/blob/ca81b7b97a1c4b91e5ac25768d0f6629f37732fd/apps/server/src/cloud/bootService.ts#L109-L150
+  # TODO(verify): that T3 accepts a Tailscale route that it did not make itself, and
+  #   what it does at start with no operator right:
+  #   https://github.com/pingdotgg/t3code/blob/ca81b7b97a1c4b91e5ac25768d0f6629f37732fd/apps/server/src/server.ts#L1043-L1180
+  # TODO(verify): that T3 finds claude, codex and git with no PATH set here. The T3
+  #   source suggests that T3 takes PATH from the login shell of the user:
+  #   https://github.com/pingdotgg/t3code/blob/ca81b7b97a1c4b91e5ac25768d0f6629f37732fd/apps/server/src/os-jank.ts#L73-L103
+  # TODO(verify): T3's memory-limited group for agents is off in this unit (it needs a
+  #   user session). Decide if that is acceptable:
+  #   https://github.com/pingdotgg/t3code/blob/ca81b7b97a1c4b91e5ac25768d0f6629f37732fd/apps/server/src/process/agentScope.ts#L160-L182
+  systemd.services.t3-server = {
+    description = "T3 Code server";
+    wantedBy = [ "multi-user.target" ];
+    wants = [ "network-online.target" ];
+    after = [
+      "network-online.target"
+      "tailscaled.service"
+    ];
+    # TODO(verify): with this, a configuration update does not restart the server and
+    # the agent sessions under it.
+    restartIfChanged = false;
+    environment.T3CODE_TELEMETRY_ENABLED = "false";
+    serviceConfig = {
+      User = "clanker";
+      WorkingDirectory = "/home/clanker";
+      # The port is fixed because the Tailscale route above points to it.
+      ExecStart = "${t3-server}/bin/t3 serve --port ${toString t3Port} --tailscale-serve";
+      # TODO(verify): copied from the T3 unit. Agents run in the control group of this
+      # unit; the T3 source says that OOMPolicy=stop would stop the unit when one of
+      # them is killed for memory use.
+      OOMPolicy = "continue";
+      KillMode = "mixed";
+      Restart = "always";
+      RestartSec = 5;
+    };
+  };
 
   # Keeps the box in line with the repo. JsFlowdora publishes a committed copy of this
   # repo into a folder that Incus mounts read-only at ${hostShare}
@@ -174,5 +242,13 @@ in
 
   # The Incus image module turns sshd on; the host uses `incus exec` instead.
   services.openssh.enable = lib.mkForce false;
-  networking.firewall.enable = true; # no inbound ports open
+  # No inbound port is open on the box's network interface. tailscale0 is different:
+  # tailscaled puts its own ts-input chain ahead of this firewall and accepts everything
+  # that arrives there, so the tailnet ACLs, not this firewall, decide what reaches a
+  # service listening on all addresses. The T3 server listens on 127.0.0.1 only.
+  # So the tailnet policy must let only your own devices reach tag:clanker, and must
+  # not let tag:clanker reach any device.
+  # https://github.com/tailscale/tailscale/blob/v1.104.6/util/linuxfw/iptables_runner.go#L154-L160
+  # https://github.com/tailscale/tailscale/blob/v1.104.6/util/linuxfw/iptables_runner.go#L228-L233
+  networking.firewall.enable = true;
 }
