@@ -361,7 +361,6 @@ clanker-tailnet-join name="":
       echo "== $n: check that the approval page names '$n' before you approve"
       sudo incus exec "$n" -- "$guest_bin/tailscale" up --qr \
         --advertise-tags=tag:clanker --hostname="$n" --accept-dns=false
-      new=1
     fi
     if ! tagged "$n"; then
       sudo incus exec "$n" -- "$guest_bin/tailscale" logout || true
@@ -370,11 +369,6 @@ clanker-tailnet-join name="":
       exit 1
     fi
     sudo incus exec "$n" -- "$guest_bin/systemctl" start clanker-tailnet-serve
-    if [ "${new:-}" = 1 ]; then
-      # TODO(verify): that T3 needs a restart to use the route after a first join.
-      sudo incus exec "$n" -- "$guest_bin/systemctl" restart t3-server
-      new=
-    fi
     echo "✓ $n is on the tailnet with the tag tag:clanker."
   done
 

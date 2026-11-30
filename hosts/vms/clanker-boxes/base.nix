@@ -22,6 +22,13 @@ let
   t3-server = pkgs.callPackage ../../../pkgs/t3-server { };
   # Local port of the T3 server; the Tailscale route points to it.
   t3Port = 3773;
+  # Turns off T3's product analytics, its relay tracing and any OpenTelemetry export.
+  # The same in T3 0.1.12 to 0.1.14 (packages/shared/src/otelEnvironment.ts).
+  noTelemetry = {
+    T3CODE_TELEMETRY_ENABLED = "false";
+    DO_NOT_TRACK = "1";
+    OTEL_SDK_DISABLED = "true";
+  };
 in
 {
   imports = [
@@ -79,8 +86,8 @@ in
   # so do the prebuilt tools that agents install through npm, pip and the like.
   programs.nix-ld.enable = true;
 
-  # T3 Code sends usage telemetry by default; this is its documented opt-out.
-  environment.variables.T3CODE_TELEMETRY_ENABLED = "false";
+  # For `t3` commands run in a shell; the T3 service sets the same below.
+  environment.variables = noTelemetry;
 
   # Tailnet access. The box is joined by `just flowdora clanker-tailnet-join`.
   # TODO(verify): no test has run on a box for anything in this section.
@@ -107,8 +114,6 @@ in
     description = "Publish the T3 server on the tailnet over HTTPS";
     after = [ "tailscaled.service" ];
     serviceConfig.Type = "oneshot";
-    # The same command that T3 runs itself when it has the operator right:
-    # https://github.com/pingdotgg/t3code/blob/ca81b7b97a1c4b91e5ac25768d0f6629f37732fd/packages/tailscale/src/tailscale.ts#L466-L485
     serviceConfig.ExecStart = "${config.services.tailscale.package}/bin/tailscale serve --bg --https=443 http://127.0.0.1:${toString t3Port}";
   };
 
@@ -116,9 +121,8 @@ in
   # unit; this is a system unit so that NixOS declares it.
   # TODO(verify): every setting below against the unit that T3 generates:
   #   https://github.com/pingdotgg/t3code/blob/ca81b7b97a1c4b91e5ac25768d0f6629f37732fd/apps/server/src/cloud/bootService.ts#L109-L150
-  # TODO(verify): that T3 accepts a Tailscale route that it did not make itself, and
-  #   what it does at start with no operator right:
-  #   https://github.com/pingdotgg/t3code/blob/ca81b7b97a1c4b91e5ac25768d0f6629f37732fd/apps/server/src/server.ts#L1043-L1180
+  # T3 does not touch Tailscale (no --tailscale-serve); the route above is ours.
+  # TODO(verify): that T3 accepts the requests that Tailscale Serve forwards to it.
   # TODO(verify): that T3 finds claude, codex and git with no PATH set here. The T3
   #   source suggests that T3 takes PATH from the login shell of the user:
   #   https://github.com/pingdotgg/t3code/blob/ca81b7b97a1c4b91e5ac25768d0f6629f37732fd/apps/server/src/os-jank.ts#L73-L103
@@ -129,20 +133,17 @@ in
     description = "T3 Code server";
     wantedBy = [ "multi-user.target" ];
     wants = [ "network-online.target" ];
-    after = [
-      "network-online.target"
-      "tailscaled.service"
-    ];
+    after = [ "network-online.target" ];
     # TODO(verify): with this, a configuration update does not restart the server and
     # the agent sessions under it.
     restartIfChanged = false;
-    environment.T3CODE_TELEMETRY_ENABLED = "false";
+    environment = noTelemetry;
     serviceConfig = {
       User = "clanker";
       WorkingDirectory = "/home/clanker";
       # Listens on the box itself only; Tailscale Serve forwards to it. The port is fixed
       # because the Tailscale route above points to it.
-      ExecStart = "${t3-server}/bin/t3 serve --host 127.0.0.1 --port ${toString t3Port} --tailscale-serve";
+      ExecStart = "${t3-server}/bin/t3 serve --host 127.0.0.1 --port ${toString t3Port}";
       # TODO(verify): copied from the T3 unit. Agents run in the control group of this
       # unit; the T3 source says that OOMPolicy=stop would stop the unit when one of
       # them is killed for memory use.
