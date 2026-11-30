@@ -377,8 +377,9 @@ clanker-tailnet-join name="":
 # TODO(verify): nothing in this recipe has run.
 # TODO(verify): the command and its flags, and that it needs no Tailscale right:
 #   https://github.com/pingdotgg/t3code/blob/ca81b7b97a1c4b91e5ac25768d0f6629f37732fd/apps/server/src/cli/auth.ts#L84-L125
-# TODO(verify): `t3 pair --tailscale` as the alternative, and when it works with no
-#   operator right: https://github.com/pingdotgg/t3code/blob/ca81b7b97a1c4b91e5ac25768d0f6629f37732fd/apps/server/src/cli/pair.ts
+# Not `t3 pair`: it cannot take this address. Without --tailscale it prints the local
+# address; with --tailscale it changes Tailscale itself.
+#   https://github.com/pingdotgg/t3code/blob/ca81b7b97a1c4b91e5ac25768d0f6629f37732fd/apps/server/src/cli/pair.ts#L568-L592
 [doc('Print a one-time link that pairs the T3 app with the server in a box')]
 [group('clanker')]
 [linux]

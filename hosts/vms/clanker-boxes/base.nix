@@ -22,12 +22,17 @@ let
   t3-server = pkgs.callPackage ../../../pkgs/t3-server { };
   # Local port of the T3 server; the Tailscale route points to it.
   t3Port = 3773;
-  # Turns off T3's product analytics, its relay tracing and any OpenTelemetry export.
-  # The same in T3 0.1.12 to 0.1.14 (packages/shared/src/otelEnvironment.ts).
+  # Telemetry off, for shells and for the T3 service. DO_NOT_TRACK and OTEL_SDK_DISABLED
+  # are the conventions that many tools read. T3 also reads its own two, and its own
+  # OpenTelemetry switch wins over the general one:
+  # https://github.com/pingdotgg/t3code/blob/ca81b7b97a1c4b91e5ac25768d0f6629f37732fd/packages/shared/src/otelEnvironment.ts#L254-L310
+  # https://github.com/pingdotgg/t3code/blob/ca81b7b97a1c4b91e5ac25768d0f6629f37732fd/packages/shared/src/otelEnvironment.ts#L345-L362
+  # https://github.com/pingdotgg/t3code/blob/ca81b7b97a1c4b91e5ac25768d0f6629f37732fd/apps/server/src/telemetry/AnalyticsService.ts#L125-L139
   noTelemetry = {
-    T3CODE_TELEMETRY_ENABLED = "false";
     DO_NOT_TRACK = "1";
     OTEL_SDK_DISABLED = "true";
+    T3CODE_TELEMETRY_ENABLED = "false";
+    T3CODE_OTEL_SDK_DISABLED = "true";
   };
 in
 {
@@ -86,7 +91,6 @@ in
   # so do the prebuilt tools that agents install through npm, pip and the like.
   programs.nix-ld.enable = true;
 
-  # For `t3` commands run in a shell; the T3 service sets the same below.
   environment.variables = noTelemetry;
 
   # Tailnet access. The box is joined by `just flowdora clanker-tailnet-join`.
@@ -110,6 +114,10 @@ in
   # TODO(verify): that a user who is not root and not operator cannot change Tailscale
   #   (up, login, logout, set, serve). Reference (not pinned to a commit):
   #   https://github.com/tailscale/tailscale/blob/main/ipn/ipnserver/server.go
+  # The same route that T3 makes itself with --tailscale-serve:
+  # https://github.com/pingdotgg/t3code/blob/ca81b7b97a1c4b91e5ac25768d0f6629f37732fd/packages/tailscale/src/tailscale.ts#L466-L485
+  # TODO(verify): what this does when HTTPS is not enabled on the tailnet. The T3 source
+  #   says that `tailscale serve` then exits 0 having done nothing, or waits for input.
   systemd.services.clanker-tailnet-serve = {
     description = "Publish the T3 server on the tailnet over HTTPS";
     after = [ "tailscaled.service" ];
@@ -121,7 +129,9 @@ in
   # unit; this is a system unit so that NixOS declares it.
   # TODO(verify): every setting below against the unit that T3 generates:
   #   https://github.com/pingdotgg/t3code/blob/ca81b7b97a1c4b91e5ac25768d0f6629f37732fd/apps/server/src/cloud/bootService.ts#L109-L150
-  # T3 does not touch Tailscale (no --tailscale-serve); the route above is ours.
+  # No --tailscale-serve: T3 would then try to make the route above itself, which fails
+  # without the operator right, and remove it when it stops:
+  # https://github.com/pingdotgg/t3code/blob/ca81b7b97a1c4b91e5ac25768d0f6629f37732fd/apps/server/src/server.ts#L1043-L1180
   # TODO(verify): that T3 accepts the requests that Tailscale Serve forwards to it.
   # TODO(verify): that T3 finds claude, codex and git with no PATH set here. The T3
   #   source suggests that T3 takes PATH from the login shell of the user:
