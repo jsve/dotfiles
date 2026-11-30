@@ -140,8 +140,9 @@ in
     serviceConfig = {
       User = "clanker";
       WorkingDirectory = "/home/clanker";
-      # The port is fixed because the Tailscale route above points to it.
-      ExecStart = "${t3-server}/bin/t3 serve --port ${toString t3Port} --tailscale-serve";
+      # Listens on the box itself only; Tailscale Serve forwards to it. The port is fixed
+      # because the Tailscale route above points to it.
+      ExecStart = "${t3-server}/bin/t3 serve --host 127.0.0.1 --port ${toString t3Port} --tailscale-serve";
       # TODO(verify): copied from the T3 unit. Agents run in the control group of this
       # unit; the T3 source says that OOMPolicy=stop would stop the unit when one of
       # them is killed for memory use.
@@ -242,13 +243,7 @@ in
 
   # The Incus image module turns sshd on; the host uses `incus exec` instead.
   services.openssh.enable = lib.mkForce false;
-  # No inbound port is open on the box's network interface. tailscale0 is different:
-  # tailscaled puts its own ts-input chain ahead of this firewall and accepts everything
-  # that arrives there, so the tailnet ACLs, not this firewall, decide what reaches a
-  # service listening on all addresses. The T3 server listens on 127.0.0.1 only.
-  # So the tailnet policy must let only your own devices reach tag:clanker, and must
-  # not let tag:clanker reach any device.
-  # https://github.com/tailscale/tailscale/blob/v1.104.6/util/linuxfw/iptables_runner.go#L154-L160
-  # https://github.com/tailscale/tailscale/blob/v1.104.6/util/linuxfw/iptables_runner.go#L228-L233
+  # No inbound port is open on the box's own network. The tailnet policy decides what
+  # may reach the box over the tailnet.
   networking.firewall.enable = true;
 }
