@@ -1,0 +1,63 @@
+# Shell functions for the clanker recipes in ../justfile, which load this file with `source`.
+# The clankers are the files in hosts/vms/clanker-boxes/boxes/, and nothing else.
+# shellcheck shell=bash
+
+# Evaluates an expression on the nixosConfigurations of the published copy of this repo.
+# The host reads that copy, not this checkout, so it acts on what the boxes apply.
+clanker_eval() {
+  local flake=/var/lib/clanker-boxes/share/dotfiles
+  if [ ! -e "$flake/flake.nix" ]; then
+    echo "Error: nothing is published yet. Run: just flowdora clanker-publish" >&2
+    return 1
+  fi
+  nix --extra-experimental-features 'nix-command flakes' eval --raw \
+    "path:$flake#nixosConfigurations" --apply "$1"
+}
+
+# Prints the names of the declared boxes.
+declared_boxes() {
+  clanker_eval 'c: toString (builtins.filter (n: n != "clanker-boxes-base") (builtins.attrNames c))'
+}
+
+# Usage: select_boxes [name] [running]
+# Prints the boxes to act on: the given one, or each declared box that exists in Incus.
+# With `running`, only those that run. Incus also runs other instances, so it fails when
+# a declared name belongs to an instance that is not a VM with the clanker-box profile.
+select_boxes() {
+  local want="${1:-}" running="${2:-}" declared instances n kind status
+  declared="$(declared_boxes)" || return 1
+  if [ -n "$want" ]; then
+    if [[ " $declared " != *" $want "* ]]; then
+      echo "Error: $want has no file in hosts/vms/clanker-boxes/boxes/." >&2
+      return 1
+    fi
+    declared="$want"
+  fi
+  # One line for each Incus instance: its name, clanker or other, and its status.
+  instances="$(sudo incus list --format json | jq -r '.[] | [.name,
+    (if .type == "virtual-machine" and (.profiles | index("clanker-box")) != null
+      then "clanker" else "other" end), .status] | @tsv')" || return 1
+  for n in $declared; do
+    read -r _ kind status <<<"$(awk -F'\t' -v n="$n" '$1 == n' <<<"$instances")"
+    if [ -z "$kind" ]; then
+      echo "$n is not created; skipped. Create it with: just flowdora clanker-launch $n" >&2
+      [ -z "$want" ] || return 1
+    elif [ "$kind" != clanker ]; then
+      echo "Error: the Incus instance $n is not a VM with the clanker-box profile. Rename the box file or the instance." >&2
+      return 1
+    elif [ -z "$running" ] || [ "$status" = Running ]; then
+      echo "$n"
+    fi
+  done
+}
+
+# Prints the CPUs, GiB of memory and GiB of disk that the file of the box declares.
+box_resources() {
+  # The name goes into a Nix expression, so allow nothing else.
+  if [[ ! "$1" =~ ^[A-Za-z0-9-]+$ ]]; then
+    echo "Error: '$1' is not a valid box name (letters, digits and '-')." >&2
+    return 1
+  fi
+  clanker_eval "c: let r = c.\"$1\".config.clanker.resources;
+    in \"\${toString r.cpus} \${toString r.memoryGiB} \${toString r.diskGiB}\""
+}

@@ -128,69 +128,6 @@ verify_grub_llm:
 
 ### clanker boxes: sandboxed coding-agent VMs (Incus + NixOS guests)
 
-# Shell functions for the clanker recipes. They read the published copy of this repo, not
-# this checkout, so the host acts on the same configuration that the boxes apply.
-#
-# The clankers are the files in hosts/vms/clanker-boxes/boxes/, and nothing else. Incus on
-# this machine also runs other instances, so before a recipe acts on a box it checks that
-# the Incus instance with that name is a VM with the clanker-box profile. clanker-launch
-# gives every box that profile; do not give it to other instances by hand.
-#
-# `select_boxes [name] [running]` prints the boxes to act on: the given one, or each
-# declared box that exists in Incus; with `running`, only those that run (a stopped box
-# applies the configuration when it starts). It fails when the name has no file, or when
-# a declared name belongs to an instance that is not a VM with the clanker-box profile. `box_resources <name>` prints the CPUs, GiB of memory and GiB of disk
-# that the file of the box declares (defaults in hosts/vms/clanker-boxes/resources.nix).
-_clanker_functions := '''
-clanker_eval() {
-  local flake=/var/lib/clanker-boxes/share/dotfiles
-  if [ ! -e "$flake/flake.nix" ]; then
-    echo "Error: nothing is published yet. Run: just flowdora clanker-publish" >&2
-    return 1
-  fi
-  nix --extra-experimental-features 'nix-command flakes' eval --raw \
-    "path:$flake#nixosConfigurations" --apply "$1"
-}
-declared_boxes() {
-  clanker_eval 'c: toString (builtins.filter (n: n != "clanker-boxes-base") (builtins.attrNames c))'
-}
-select_boxes() {
-  local want="${1:-}" running="${2:-}" declared instances n kind status
-  declared="$(declared_boxes)" || return 1
-  if [ -n "$want" ]; then
-    if [[ " $declared " != *" $want "* ]]; then
-      echo "Error: $want has no file in hosts/vms/clanker-boxes/boxes/." >&2
-      return 1
-    fi
-    declared="$want"
-  fi
-  # One line for each Incus instance: its name, clanker or other, and its status.
-  instances="$(sudo incus list --format json | jq -r '.[] | [.name,
-    (if .type == "virtual-machine" and (.profiles | index("clanker-box")) != null
-      then "clanker" else "other" end), .status] | @tsv')" || return 1
-  for n in $declared; do
-    read -r _ kind status <<<"$(awk -F'\t' -v n="$n" '$1 == n' <<<"$instances")"
-    if [ -z "$kind" ]; then
-      echo "$n is not created; skipped. Create it with: just flowdora clanker-launch $n" >&2
-      [ -z "$want" ] || return 1
-    elif [ "$kind" != clanker ]; then
-      echo "Error: the Incus instance $n is not a VM with the clanker-box profile. Rename the box file or the instance." >&2
-      return 1
-    elif [ -z "$running" ] || [ "$status" = Running ]; then
-      echo "$n"
-    fi
-  done
-}
-box_resources() {
-  if [[ ! "$1" =~ ^[A-Za-z0-9-]+$ ]]; then
-    echo "Error: '$1' is not a valid box name (letters, digits and '-')." >&2
-    return 1
-  fi
-  clanker_eval "c: let r = c.\"$1\".config.clanker.resources;
-    in \"\${toString r.cpus} \${toString r.memoryGiB} \${toString r.diskGiB}\""
-}
-'''
-
 # Installs Incus from Fedora's repos (it is a root system service, so not managed by nix),
 # then creates the network ACL, bridge, storage pool and VM profile, and installs the
 # firewalld zone and policy that confine the bridge. All clanker recipes call incus
@@ -281,7 +218,7 @@ clanker-launch name image="clanker-boxes-base":
     echo "Note: the published configuration (${published:0:7}) is not this checkout's commit (${head:0:7})."
     echo "{{name}} will apply the published one. To publish this commit: just flowdora clanker-publish"
   fi
-  {{_clanker_functions}}
+  source "{{source_directory()}}/clanker-scripts/functions.sh"
   declared="$(declared_boxes)"
   if [[ " $declared " != *" {{name}} "* ]]; then
     echo "Error: {{name}} has no file in hosts/vms/clanker-boxes/boxes/. Add one, commit it and run clanker-publish." >&2
@@ -335,7 +272,7 @@ clanker-update name="": clanker-publish (clanker-resources name)
   trap 'echo; echo "Interrupted; the boxes keep whatever they were doing." >&2; exit 130' INT
   # Absolute paths inside the guest: `incus exec` does not give it NixOS's PATH.
   guest_bin=/run/current-system/sw/bin
-  {{_clanker_functions}}
+  source "{{source_directory()}}/clanker-scripts/functions.sh"
   names="$(select_boxes "{{name}}" running)" || exit 1
   if [ -z "$names" ]; then
     echo "No box to rebuild now. A stopped box applies the published configuration when it starts."
@@ -366,7 +303,7 @@ clanker-update name="": clanker-publish (clanker-resources name)
 clanker-resources name="": clanker-publish
   #!/usr/bin/env bash
   set -euo pipefail
-  {{_clanker_functions}}
+  source "{{source_directory()}}/clanker-scripts/functions.sh"
   names="$(select_boxes "{{name}}")"
   failed=""
   for n in $names; do
