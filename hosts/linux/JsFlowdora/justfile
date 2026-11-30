@@ -128,48 +128,69 @@ verify_grub_llm:
 
 ### clanker boxes: sandboxed coding-agent VMs (Incus + NixOS guests)
 
-# Shell functions for the clanker recipes.
+# Shell functions for the clanker recipes. They read the published copy of this repo, not
+# this checkout, so the host acts on the same configuration that the boxes apply.
 #
-# Incus on this machine also runs instances that are not clanker boxes, so a recipe acts
-# only on the VMs made with the clanker-box profile. `clanker_vms` prints their names;
-# `clanker_vms running` prints only those that run. `require_clanker_vms <name>...`
-# fails with an error unless every given name is such a VM.
+# The clankers are the files in hosts/vms/clanker-boxes/boxes/, and nothing else. Incus on
+# this machine also runs other instances, so before a recipe acts on a box it checks that
+# the Incus instance with that name is a VM made with the clanker-box profile, which is
+# what clanker-launch creates. A recipe never touches an instance it did not create.
 #
-# `box_resources <name>` prints the CPUs, GiB of memory and GiB of disk that the box
-# declares in the published copy of this repo (hosts/vms/clanker-boxes/resources.nix,
-# overridden by boxes/<name>.nix), then `declared`, or `base` for a box with no file,
-# which gets the base values. It reads the published copy, not this checkout, so a box
-# is sized by the same configuration that it applies.
+# `select_boxes [name] [running]` prints the boxes to act on: the given one, or each
+# declared box that exists in Incus; with `running`, only those that run. It fails when
+# the name has no file, or when a declared name belongs to an instance that is not a
+# clanker box. `box_resources <name>` prints the CPUs, GiB of memory and GiB of disk
+# that the file of the box declares (defaults in hosts/vms/clanker-boxes/resources.nix).
 _clanker_functions := '''
-box_resources() {
+clanker_eval() {
   local flake=/var/lib/clanker-boxes/share/dotfiles
-  if [[ ! "$1" =~ ^[A-Za-z0-9-]+$ ]]; then
-    echo "Error: '$1' is not a valid box name (letters, digits and '-')." >&2
-    return 1
-  fi
   if [ ! -e "$flake/flake.nix" ]; then
     echo "Error: nothing is published yet. Run: just flowdora clanker-publish" >&2
     return 1
   fi
   nix --extra-experimental-features 'nix-command flakes' eval --raw \
-    "path:$flake#nixosConfigurations" --apply "c:
-      let r = (c.\"$1\" or c.clanker-boxes-base).config.clanker.resources;
-      in \"\${toString r.cpus} \${toString r.memoryGiB} \${toString r.diskGiB} \${if c ? \"$1\" then \"declared\" else \"base\"}\""
+    "path:$flake#nixosConfigurations" --apply "$1"
 }
-clanker_vms() {
-  sudo incus list --format json | jq -r --arg status "${1:-}" '.[]
-    | select(.type == "virtual-machine" and (.profiles | index("clanker-box")) != null)
-    | select($status == "" or .status == "Running") | .name'
+declared_boxes() {
+  clanker_eval 'c: toString (builtins.filter (n: n != "clanker-boxes-base") (builtins.attrNames c))'
 }
-require_clanker_vms() {
-  local vms n
-  vms="$(clanker_vms)"
-  for n in "$@"; do
-    if ! grep -qx -- "$n" <<<"$vms"; then
-      echo "Error: $n is not a clanker box (a VM made with the clanker-box profile)." >&2
+select_boxes() {
+  local want="${1:-}" running="${2:-}" declared instances n kind status
+  declared="$(declared_boxes)" || return 1
+  if [ -n "$want" ]; then
+    if [[ " $declared " != *" $want "* ]]; then
+      echo "Error: $want has no file in hosts/vms/clanker-boxes/boxes/." >&2
+      return 1
+    fi
+    declared="$want"
+  fi
+  # One line for each Incus instance: its name, clanker or other, and its status.
+  instances="$(sudo incus list --format json | jq -r '.[] | [.name,
+    (if .type == "virtual-machine" and (.profiles | index("clanker-box")) != null
+      then "clanker" else "other" end), .status] | @tsv')" || return 1
+  for n in $declared; do
+    read -r _ kind status <<<"$(awk -F'\t' -v n="$n" '$1 == n' <<<"$instances")"
+    if [ -z "$kind" ]; then
+      echo "$n is not created; skipped. Create it with: just flowdora clanker-launch $n" >&2
+      [ -z "$want" ] || return 1
+    elif [ "$kind" != clanker ]; then
+      echo "Error: the Incus instance $n was not made by clanker-launch. Rename the box file or the instance." >&2
+      return 1
+    elif [ -z "$running" ] || [ "$status" = Running ]; then
+      echo "$n"
+    elif [ -n "$want" ]; then
+      echo "Error: $n does not run." >&2
       return 1
     fi
   done
+}
+box_resources() {
+  if [[ ! "$1" =~ ^[A-Za-z0-9-]+$ ]]; then
+    echo "Error: '$1' is not a valid box name (letters, digits and '-')." >&2
+    return 1
+  fi
+  clanker_eval "c: let r = c.\"$1\".config.clanker.resources;
+    in \"\${toString r.cpus} \${toString r.memoryGiB} \${toString r.diskGiB}\""
 }
 '''
 
@@ -264,11 +285,13 @@ clanker-launch name image="clanker-boxes-base":
     echo "{{name}} will apply the published one. To publish this commit: just flowdora clanker-publish"
   fi
   {{_clanker_functions}}
-  resources="$(box_resources "{{name}}")"
-  read -r cpus memory disk source <<<"$resources"
-  if [ "$source" = base ]; then
-    echo "Note: {{name}} has no file in hosts/vms/clanker-boxes/boxes/, so it gets the base configuration."
+  declared="$(declared_boxes)"
+  if [[ " $declared " != *" {{name}} "* ]]; then
+    echo "Error: {{name}} has no file in hosts/vms/clanker-boxes/boxes/. Add one, commit it and run clanker-publish." >&2
+    exit 1
   fi
+  resources="$(box_resources "{{name}}")"
+  read -r cpus memory disk <<<"$resources"
   # The box gets its own copy of the profile's root disk, at its own size.
   sudo incus launch "{{image}}" "{{name}}" --vm --profile clanker-box \
     --config limits.cpu="$cpus" --config limits.memory="${memory}GiB" --device root,size="${disk}GiB"
@@ -305,7 +328,7 @@ clanker-publish:
 # Each box also does this by itself when it starts, so stopped boxes need nothing:
 # they catch up with whatever is published the next time they boot. Their CPUs, memory
 # and disk are set first, for stopped boxes too (see clanker-resources).
-[doc('Publish this checkout, size the boxes, then have one running box (or all of them) rebuild itself from it now')]
+[doc('Publish this checkout, size the boxes, then have one running box (or every declared one) rebuild itself from it now')]
 [group('clanker')]
 [linux]
 clanker-update name="": clanker-publish (clanker-resources name)
@@ -316,14 +339,9 @@ clanker-update name="": clanker-publish (clanker-resources name)
   # Absolute paths inside the guest: `incus exec` does not give it NixOS's PATH.
   guest_bin=/run/current-system/sw/bin
   {{_clanker_functions}}
-  names="{{name}}"
-  if [ -n "$names" ]; then
-    require_clanker_vms $names || exit 1
-  else
-    names="$(clanker_vms running)"
-  fi
+  names="$(select_boxes "{{name}}" running)" || exit 1
   if [ -z "$names" ]; then
-    echo "No running boxes; they will apply the published configuration when they start."
+    echo "No declared box runs. Boxes apply the published configuration when they start."
     exit 0
   fi
   failed=""
@@ -342,8 +360,7 @@ clanker-update name="": clanker-publish (clanker-resources name)
   echo "✓ Updated:" $names
 
 # With no name: every box that has a file in hosts/vms/clanker-boxes/boxes/ and exists
-# in Incus as a clanker box, running or not. A clanker box named here without a file
-# gets the defaults in resources.nix. On a running box, CPUs and memory change at once
+# in Incus, running or not. On a running box, CPUs and memory change at once
 # (lowering memory can time out; run this again or stop the box first), and a larger
 # disk applies at the next restart. Incus refuses to make a disk smaller.
 [doc('Publish this checkout, then give one box (or every declared box) the CPUs, memory and disk its configuration declares')]
@@ -353,26 +370,11 @@ clanker-resources name="": clanker-publish
   #!/usr/bin/env bash
   set -euo pipefail
   {{_clanker_functions}}
-  names="{{name}}"
-  if [ -n "$names" ]; then
-    require_clanker_vms $names
-  else
-    declared="$(nix --extra-experimental-features 'nix-command flakes' eval --raw \
-      "path:/var/lib/clanker-boxes/share/dotfiles#nixosConfigurations" \
-      --apply 'c: toString (builtins.filter (n: n != "clanker-boxes-base") (builtins.attrNames c))')"
-    existing="$(clanker_vms)"
-    for n in $declared; do
-      if grep -qx "$n" <<<"$existing"; then
-        names="$names $n"
-      else
-        echo "$n is declared but is not a clanker box in Incus; skipped. Create it with: just flowdora clanker-launch $n"
-      fi
-    done
-  fi
+  names="$(select_boxes "{{name}}")"
   failed=""
   for n in $names; do
     if resources="$(box_resources "$n")" \
-      && read -r cpus memory disk _ <<<"$resources" \
+      && read -r cpus memory disk <<<"$resources" \
       && sudo incus config set "$n" limits.cpu="$cpus" limits.memory="${memory}GiB" \
       && sudo incus config device set "$n" root size="${disk}GiB"; then
       echo "✓ $n: $cpus CPUs, ${memory}GiB memory, ${disk}GiB disk"

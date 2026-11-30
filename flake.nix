@@ -76,8 +76,8 @@
       # NixOS guests for sandboxed coding-agent VMs on JsFlowdora. Every file
       # hosts/vms/clanker-boxes/boxes/<name>.nix declares a box called <name>: it builds on
       # base.nix and overrides what that box needs, including its CPUs, memory and disk.
-      # A VM applies the entry named after its Incus instance and falls back to
-      # clanker-boxes-base when no file has its name.
+      # A VM applies the entry named after its Incus instance; a VM with no file is not a
+      # clanker box and applies nothing.
       nixosConfigurations =
         let
           inherit (nixpkgs) lib;
@@ -107,9 +107,8 @@
         in
         lib.mapAttrs' mkNamedBox boxFiles
         // {
-          # The image new VMs start from (see `just flowdora clanker-image`), and the
-          # configuration of any box that has no file in boxes/. Placed last, so that a
-          # file boxes/clanker-boxes-base.nix cannot replace it.
+          # The image new VMs start from (see `just flowdora clanker-image`). Placed last,
+          # so that a file boxes/clanker-boxes-base.nix cannot replace it.
           clanker-boxes-base = mkClankerBox [ ];
         };
     };
