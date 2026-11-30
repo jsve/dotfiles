@@ -331,8 +331,7 @@ clanker-resources name="": clanker-publish
 #   Reference: https://tailscale.com/kb/1068/tags
 # TODO(verify): the check of the tag after the join (field Self.Tags of
 #   `tailscale status --json`), and that `tailscale logout` removes access at once.
-# TODO(decide): QR sign-in or an auth key that carries the tag. Open question: which
-#   one makes sure that a box can never join with no tag.
+# QR sign-in was chosen over an auth key, so that no key is stored anywhere.
 [doc('Join one box, or all declared boxes that have not joined, to the tailnet; you approve each by QR code')]
 [group('clanker')]
 [linux]
