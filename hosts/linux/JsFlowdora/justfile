@@ -133,13 +133,13 @@ verify_grub_llm:
 #
 # The clankers are the files in hosts/vms/clanker-boxes/boxes/, and nothing else. Incus on
 # this machine also runs other instances, so before a recipe acts on a box it checks that
-# the Incus instance with that name is a VM made with the clanker-box profile, which is
-# what clanker-launch creates. A recipe never touches an instance it did not create.
+# the Incus instance with that name is a VM with the clanker-box profile. clanker-launch
+# gives every box that profile; do not give it to other instances by hand.
 #
 # `select_boxes [name] [running]` prints the boxes to act on: the given one, or each
-# declared box that exists in Incus; with `running`, only those that run. It fails when
-# the name has no file, or when a declared name belongs to an instance that is not a
-# clanker box. `box_resources <name>` prints the CPUs, GiB of memory and GiB of disk
+# declared box that exists in Incus; with `running`, only those that run (a stopped box
+# applies the configuration when it starts). It fails when the name has no file, or when
+# a declared name belongs to an instance that is not a VM with the clanker-box profile. `box_resources <name>` prints the CPUs, GiB of memory and GiB of disk
 # that the file of the box declares (defaults in hosts/vms/clanker-boxes/resources.nix).
 _clanker_functions := '''
 clanker_eval() {
@@ -174,13 +174,10 @@ select_boxes() {
       echo "$n is not created; skipped. Create it with: just flowdora clanker-launch $n" >&2
       [ -z "$want" ] || return 1
     elif [ "$kind" != clanker ]; then
-      echo "Error: the Incus instance $n was not made by clanker-launch. Rename the box file or the instance." >&2
+      echo "Error: the Incus instance $n is not a VM with the clanker-box profile. Rename the box file or the instance." >&2
       return 1
     elif [ -z "$running" ] || [ "$status" = Running ]; then
       echo "$n"
-    elif [ -n "$want" ]; then
-      echo "Error: $n does not run." >&2
-      return 1
     fi
   done
 }
@@ -341,7 +338,7 @@ clanker-update name="": clanker-publish (clanker-resources name)
   {{_clanker_functions}}
   names="$(select_boxes "{{name}}" running)" || exit 1
   if [ -z "$names" ]; then
-    echo "No declared box runs. Boxes apply the published configuration when they start."
+    echo "No box to rebuild now. A stopped box applies the published configuration when it starts."
     exit 0
   fi
   failed=""
