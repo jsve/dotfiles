@@ -22,15 +22,18 @@ let
   t3-server = pkgs.callPackage ../../../pkgs/t3-server { };
   # Local port of the T3 server; the Tailscale route points to it.
   t3Port = 3773;
-  # Telemetry off, for shells and for the T3 service. DO_NOT_TRACK and OTEL_SDK_DISABLED
-  # are the conventions that many tools read. T3 also reads its own two, and its own
+  # Telemetry off. These two are conventions that many tools read, so they are set for
+  # every shell and every service in the box.
+  telemetryOff = {
+    DO_NOT_TRACK = "1";
+    OTEL_SDK_DISABLED = "true";
+  };
+  # T3's own switches, set on the T3 service together with the two above. Its own
   # OpenTelemetry switch wins over the general one:
   # https://github.com/pingdotgg/t3code/blob/ca81b7b97a1c4b91e5ac25768d0f6629f37732fd/packages/shared/src/otelEnvironment.ts#L254-L310
   # https://github.com/pingdotgg/t3code/blob/ca81b7b97a1c4b91e5ac25768d0f6629f37732fd/packages/shared/src/otelEnvironment.ts#L345-L362
   # https://github.com/pingdotgg/t3code/blob/ca81b7b97a1c4b91e5ac25768d0f6629f37732fd/apps/server/src/telemetry/AnalyticsService.ts#L125-L139
-  noTelemetry = {
-    DO_NOT_TRACK = "1";
-    OTEL_SDK_DISABLED = "true";
+  t3TelemetryOff = {
     T3CODE_TELEMETRY_ENABLED = "false";
     T3CODE_OTEL_SDK_DISABLED = "true";
   };
@@ -91,7 +94,9 @@ in
   # so do the prebuilt tools that agents install through npm, pip and the like.
   programs.nix-ld.enable = true;
 
-  environment.variables = noTelemetry;
+  # The general telemetry switches, for every shell and every service.
+  environment.variables = telemetryOff;
+  systemd.globalEnvironment = telemetryOff;
 
   # Tailnet access. The box is joined by `just flowdora clanker-tailnet-join`.
   # TODO(verify): no test has run on a box for anything in this section.
@@ -147,7 +152,7 @@ in
     # TODO(verify): with this, a configuration update does not restart the server and
     # the agent sessions under it.
     restartIfChanged = false;
-    environment = noTelemetry;
+    environment = telemetryOff // t3TelemetryOff;
     serviceConfig = {
       User = "clanker";
       WorkingDirectory = "/home/clanker";
