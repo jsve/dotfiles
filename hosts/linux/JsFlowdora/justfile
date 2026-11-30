@@ -357,7 +357,8 @@ clanker-tailnet-join name="":
     if joined "$n"; then
       echo "== $n is already on the tailnet; not joined again."
     else
-      echo "== $n: check that the approval page names '$n' before you approve"
+      echo "== $n asks to join with the name '$n' and the tag tag:clanker."
+      echo "   The sign-in page may not show the tag. Check that it names '$n' before you approve."
       sudo incus exec "$n" -- "$guest_bin/tailscale" up --qr \
         --advertise-tags=tag:clanker --hostname="$n" --accept-dns=false
     fi
