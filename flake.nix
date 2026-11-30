@@ -105,12 +105,13 @@
               (boxesDir + "/${file}")
             ]);
         in
-        {
+        lib.mapAttrs' mkNamedBox boxFiles
+        // {
           # The image new VMs start from (see `just flowdora clanker-image`), and the
-          # configuration of any box that has no file in boxes/.
+          # configuration of any box that has no file in boxes/. Placed last, so that a
+          # file boxes/clanker-boxes-base.nix cannot replace it.
           clanker-boxes-base = mkClankerBox [ ];
-        }
-        // lib.mapAttrs' mkNamedBox boxFiles;
+        };
     };
 
 }
