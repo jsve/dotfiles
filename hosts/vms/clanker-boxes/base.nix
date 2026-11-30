@@ -1,7 +1,7 @@
 # clanker-boxes-base: the shared NixOS guest for sandboxed coding-agent VMs.
 # Built into an Incus VM image by `just flowdora clanker-image` and run on JsFlowdora.
-# Each named box has a file in boxes/ that builds on this one and overrides what it
-# needs, including the CPUs, memory and disk it gets (resources.nix).
+# Each named box has a file in boxes/ (see boxes/README.md) that builds on this one and
+# overrides what it needs, including the CPUs, memory and disk it gets (resources.nix).
 # Every box rebuilds itself from the copy of this repo that the host publishes into it
 # (see clanker-apply below), so the image only has to be good enough to boot and do that.
 #
