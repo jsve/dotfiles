@@ -93,6 +93,7 @@ in
   # Tailnet access. The box is joined by `just flowdora clanker-tailnet-join`.
   # TODO(verify): no test has run on a box for anything in this section.
   services.tailscale.enable = true;
+  services.tailscale.disableUpstreamLogging = true;
 
   # No firewall port is opened for Tailscale Serve, and none is needed. tailscaled takes
   # tailnet TCP to a Serve port into its own userspace stack and never writes those
