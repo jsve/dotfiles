@@ -321,3 +321,184 @@ clanker-resources name="": clanker-publish
     echo "Error: could not size:$failed" >&2
     exit 1
   fi
+
+# Joins boxes to the tailnet as tagged devices, approved by QR code from a device that
+# is signed in to the tailnet as an admin. With no name: every declared box that runs
+# and has not joined.
+# Tags: https://tailscale.com/kb/1068/tags
+# QR sign-in was chosen over an auth key, so that no key is stored anywhere.
+# The HTTPS route is the same one that T3 makes itself with --tailscale-serve:
+#   https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/packages/tailscale/src/tailscale.ts#L466-L485
+# Tailscale keeps the route across restarts: https://tailscale.com/kb/1242/tailscale-serve
+[doc('Join one box, or every running declared box, to the tailnet by QR code, and route HTTPS to its T3 server')]
+[group('clanker')]
+[linux]
+clanker-tailscale-up name="":
+  #!/usr/bin/env bash
+  set -euo pipefail
+  trap 'echo; echo "Interrupted." >&2; exit 130' INT
+  guest_bin=/run/current-system/sw/bin
+  t3_port=3773 # t3Port in hosts/vms/clanker-boxes/base.nix
+  sudo -v
+  status_json() { sudo incus exec "$1" -- "$guest_bin/tailscale" status --json 2>/dev/null || true; }
+  joined() { local s; s="$(status_json "$1")"; grep -q '"BackendState": *"Running"' <<<"$s"; }
+  # Fails unless the status shows the box running with its network map, the only state in
+  # which a missing tag means the box has none.
+  tags() {
+    local s
+    s="$(sudo incus exec "$1" -- "$guest_bin/tailscale" status --json)" || return 1
+    jq -er 'if .BackendState == "Running" and .Self.InNetworkMap == true
+      then (.Self.Tags // []) | join(" ") else error("not on the tailnet") end' <<<"$s" 2>/dev/null
+  }
+  source "{{source_directory()}}/clanker-scripts/functions.sh"
+  names="$(select_boxes "{{name}}" running)"
+  if [ -z "$names" ]; then
+    echo "No declared box runs, so none can join. Start the box first."
+    exit 0
+  fi
+  for n in $names; do
+    echo
+    if joined "$n"; then
+      echo "== $n is already on the tailnet; not joined again."
+    else
+      echo "== $n: this sign-in should give the box the name '$n' and the tag tag:clanker."
+      echo "   The QR page does not show these. Check both on the Machines page of the Tailscale console."
+      sudo incus exec "$n" -- "$guest_bin/tailscale" up --qr \
+        --advertise-tags=tag:clanker --hostname="$n" --accept-dns=false
+    fi
+    if ! t="$(tags "$n")"; then
+      echo "Error: could not check the tag of $n: it is not on the tailnet yet, or its status" >&2
+      echo "could not be read. It was not signed out. Check it on the Machines page of the" >&2
+      echo "Tailscale console, then run this again." >&2
+      exit 1
+    fi
+    if [[ " $t " != *" tag:clanker "* ]]; then
+      if sudo incus exec "$n" -- "$guest_bin/tailscale" logout; then
+        echo "Error: $n does not have the tag tag:clanker. It was signed out of the tailnet." >&2
+      else
+        echo "Error: $n does not have the tag tag:clanker, and signing it out failed." >&2
+      fi
+      echo "Remove '$n' on the Machines page of the Tailscale console if it is listed there." >&2
+      exit 1
+    fi
+    sudo incus exec "$n" -- "$guest_bin/tailscale" serve --bg --https=443 "http://127.0.0.1:$t3_port"
+    echo "✓ $n is on the tailnet with the tag tag:clanker, with HTTPS routed to its T3 server."
+  done
+
+# Checks a box that is on the tailnet. Changes nothing: the one Tailscale command run as
+# the agent user sets the host name that Tailscale already has, and must be refused with
+# "denied". Settings, Serve and sign-in all need the same write right:
+#   https://github.com/tailscale/tailscale/blob/v1.104.6/ipn/localapi/localapi.go#L1011-L1023
+#   https://github.com/tailscale/tailscale/blob/v1.104.6/ipn/localapi/serve.go#L25-L49
+[doc('Check that a box is tagged, routes HTTPS to T3, refuses Tailscale changes by the agent user and cannot reach other devices')]
+[group('clanker')]
+[linux]
+clanker-check name="":
+  #!/usr/bin/env bash
+  set -euo pipefail
+  guest_bin=/run/current-system/sw/bin
+  t3_port=3773 # t3Port in hosts/vms/clanker-boxes/base.nix
+  sudo -v
+  source "{{source_directory()}}/clanker-scripts/functions.sh"
+  names="$(select_boxes "{{name}}" running)"
+  if [ -z "$names" ] && [ -n "{{name}}" ]; then
+    echo "Error: {{name}} does not run, so it was not checked." >&2
+    exit 1
+  elif [ -z "$names" ]; then
+    echo "No declared box runs."
+    exit 0
+  fi
+  failed=0
+  ok() { echo "  ✓ $1"; }
+  bad() { echo "  ✗ $1"; failed=1; }
+  for n in $names; do
+    echo "== $n"
+    box() { sudo incus exec "$n" -- "$@"; }
+    agent() { sudo incus exec "$n" -- su - clanker -c "$guest_bin/$1" 2>&1 || true; }
+    prop() { box "$guest_bin/systemctl" show "$1" -p "$2" --value; }
+
+    status="$(box "$guest_bin/tailscale" status --json 2>/dev/null || true)"
+    if jq -e '.BackendState == "Running" and ((.Self.Tags // []) | index("tag:clanker") != null)' <<<"$status" > /dev/null 2>&1; then
+      ok "on the tailnet with tag:clanker"
+    else
+      bad "not on the tailnet with tag:clanker"
+    fi
+    dns="$(jq -r '.Self.DNSName // "" | split(".")[0]' <<<"$status" 2>/dev/null || true)"
+    [ "$dns" = "$n" ] && ok "tailnet name matches the Incus name" || bad "tailnet name is '$dns', not '$n'"
+    serve="$(box "$guest_bin/tailscale" serve status --json 2>/dev/null || true)"
+    if jq -e --arg p "http://127.0.0.1:$t3_port" '[.Web[]?.Handlers[]?.Proxy] | index($p) != null' <<<"$serve" > /dev/null 2>&1; then
+      ok "HTTPS route to T3"
+    else
+      bad "no HTTPS route to T3"
+    fi
+
+    hostname="$(box "$guest_bin/tailscale" debug prefs 2>/dev/null | jq -r '.Hostname // empty' 2>/dev/null || true)"
+    if [[ ! "$hostname" =~ ^[A-Za-z0-9-]+$ ]]; then
+      bad "could not test whether clanker can change Tailscale: no host name is set in Tailscale"
+    elif grep -qi denied <<<"$(agent "tailscale set --hostname=$hostname")"; then
+      ok "clanker cannot change Tailscale"
+    else
+      bad "clanker can change Tailscale"
+    fi
+
+    [ "$(prop t3-server ActiveState)" = active ] && ok "T3 runs" || bad "T3 does not run"
+    [ "$(prop t3-server User)" = clanker ] && ok "T3 runs as clanker" || bad "T3 does not run as clanker"
+    [[ "$(prop t3-server ExecStart)" == *"serve --host 127.0.0.1 --port $t3_port"* ]] \
+      && ok "T3 started with --host 127.0.0.1 --port $t3_port" || bad "T3 command is not as expected"
+    for want in KillMode=mixed OOMPolicy=continue Restart=always; do
+      [ "$(prop t3-server "${want%%=*}")" = "${want#*=}" ] && ok "T3 $want" || bad "T3 not $want"
+    done
+    env="$(prop t3-server Environment)"
+    for want in DO_NOT_TRACK=1 OTEL_SDK_DISABLED=true T3CODE_TELEMETRY_ENABLED=false T3CODE_OTEL_SDK_DISABLED=true; do
+      [[ " $env " == *" $want "* ]] && ok "T3 has $want" || bad "T3 lacks $want"
+    done
+    # The probe that T3 makes before it puts agents in their own memory-limited group.
+    uid="$(box "$guest_bin/id" -u clanker)"
+    [[ " $env " == *" XDG_RUNTIME_DIR=/run/user/$uid "* ]] && ok "T3 has XDG_RUNTIME_DIR" || bad "T3 lacks XDG_RUNTIME_DIR"
+    if box su - clanker -c "XDG_RUNTIME_DIR=/run/user/$uid $guest_bin/systemd-run --user --scope --quiet --collect --property=Delegate=yes -- true" > /dev/null 2>&1; then
+      ok "agents can get their own memory-limited group"
+    else
+      bad "agents cannot get their own memory-limited group"
+    fi
+    [[ " $(prop tailscaled Environment) " == *" TS_NO_LOGS_NO_SUPPORT=true "* ]] \
+      && ok "Tailscale sends no logs upstream" || bad "Tailscale may send logs upstream"
+
+    # Only devices that are online: for those, a timeout means the tailnet dropped the
+    # connection, and a refusal or an answer means it got through.
+    peers="$(jq -r '.Peer // {} | .[] | select(.Online == true) | .TailscaleIPs[0] // empty' <<<"$status" 2>/dev/null || true)"
+    [ -n "$peers" ] || bad "outbound access not tried: no other device on the tailnet is online. Bring one online and run this again"
+    for ip in $peers; do
+      for port in 22 443; do
+        if box "$guest_bin/timeout" 4 "$guest_bin/bash" -c "</dev/tcp/$ip/$port" 2>/dev/null; then rc=0; else rc=$?; fi
+        [ "$rc" = 124 ] && ok "cannot reach $ip:$port" || bad "reached $ip:$port"
+      done
+    done
+  done
+  exit "$failed"
+
+# Prints a one-time link that pairs the T3 app with the server in a box. Run it in your
+# own terminal; do not pass its output through an assistant.
+# The command: https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/apps/server/src/cli/auth.ts#L84-L125
+# Not `t3 pair`: it cannot take this address. Without --tailscale it prints the local
+# address; with --tailscale it changes Tailscale itself.
+#   https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/apps/server/src/cli/pair.ts#L568-L592
+[doc('Print a one-time link that pairs the T3 app with the server in a box')]
+[group('clanker')]
+[linux]
+clanker-t3-pair name:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  guest_bin=/run/current-system/sw/bin
+  source "{{source_directory()}}/clanker-scripts/functions.sh"
+  n="$(select_boxes "{{name}}" running)"
+  if [ -z "$n" ]; then
+    echo "Error: {{name}} does not run. Start it first." >&2
+    exit 1
+  fi
+  dns="$(sudo incus exec "$n" -- "$guest_bin/tailscale" status --json \
+    | sudo incus exec "$n" -- "$guest_bin/jq" -r '.Self.DNSName | rtrimstr(".")')"
+  if [[ ! "$dns" =~ ^[A-Za-z0-9.-]+$ ]]; then
+    echo "Error: $n has no tailnet name. Join it first: just flowdora clanker-tailscale-up $n" >&2
+    exit 1
+  fi
+  sudo incus exec "$n" -- su - clanker -c "t3 auth pairing create --base-url https://$dns/"

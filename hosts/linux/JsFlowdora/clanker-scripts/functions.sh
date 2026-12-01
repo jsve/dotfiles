@@ -21,8 +21,8 @@ declared_boxes() {
 
 # Usage: select_boxes [name] [running]
 # Prints the boxes to act on: the given one, or each declared box that exists in Incus.
-# With `running`, only those that run. Incus also runs other instances, so it fails when
-# a declared name belongs to an instance that is not a VM with the clanker-box profile.
+# With `running`, only those that run. It fails when a declared name belongs to an
+# instance that is not a VM with the clanker-box profile.
 select_boxes() {
   local want="${1:-}" running="${2:-}" declared instances n kind status
   declared="$(declared_boxes)" || return 1

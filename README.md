@@ -80,15 +80,7 @@ This repository manages system and user configurations across macOS (via nix-dar
 - Requires explicit PATH setup via `systemd.user.sessionVariables`
 - Everything managed at user-level through home-manager
 
-**Clanker boxes (sandboxed coding-agent VMs on JsFlowdora):**
-- NixOS guests built from `hosts/vms/clanker-boxes/base.nix` and run as Incus VMs
-- A guest can reach the public internet and nothing on the host, LAN or other guests; this is enforced twice, by an Incus network ACL and by firewalld
-- Managed with `just flowdora clanker-host-setup`, `clanker-image`, `clanker-launch <name>`, `clanker-publish`, `clanker-update [name]` and `clanker-resources [name]`
-- JsFlowdora builds one starter image. After that each box rebuilds itself, at boot and on `clanker-update`, from a committed copy of this repo that `clanker-publish` places in a folder mounted read-only into the boxes; boxes never pull from GitHub
-- A named box is a file `hosts/vms/clanker-boxes/boxes/<name>.nix` that builds on `base.nix` and overrides what it needs. Every clanker box has such a file; the recipes refuse a name without one and act only on an Incus VM with the `clanker-box` profile, which `clanker-launch` gives every box
-- Every box gets 4 CPUs, 8GiB memory and a 50GiB disk unless its file sets `clanker.resources` (`resources.nix`); the host reads these with `nix eval` and gives them to Incus at `clanker-launch`, `clanker-update` and `clanker-resources`
-- Guests import `home/core.nix`, so anything added there lands in every agent VM
-- Secrets never go in this repo or anything the flake reads; they are handed to a running VM from the host
+**Clanker boxes:** sandboxed coding-agent VMs on JsFlowdora; see [hosts/vms/clanker-boxes/README.md](hosts/vms/clanker-boxes/README.md)
 
 **Shared Configuration:**
 - `system-packages-list.nix` defines packages once, used differently per platform

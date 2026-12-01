@@ -1,13 +1,5 @@
-# clanker-boxes-base: the shared NixOS guest for sandboxed coding-agent VMs.
-# Built into an Incus VM image by `just flowdora clanker-image` and run on JsFlowdora.
-# Each named box has a file in boxes/ (see boxes/README.md) that builds on this one and
-# overrides what it needs, including the CPUs, memory and disk it gets (resources.nix).
-# Every box rebuilds itself from the copy of this repo that the host publishes into it
-# (see clanker-apply below), so the image only has to be good enough to boot and do that.
-#
-# This repo is public and the Nix store is readable by every user of a machine,
-# so nothing secret may be referenced here. Tokens are pushed into a running VM
-# from the host (`incus file push`), never built into the image.
+# Shared NixOS configuration of the clanker boxes; each file in boxes/ builds on it.
+# This repo is public and the Nix store is readable by every user, so nothing secret goes here.
 {
   config,
   pkgs,
@@ -18,6 +10,26 @@
 let
   # Where the Incus profile mounts the host's published folder, read-only.
   hostShare = "/mnt/host";
+  # T3 Code's headless server, which the desktop app pairs with. Pinned in pkgs/t3-server.
+  t3-server = pkgs.callPackage ../../../pkgs/t3-server { };
+  # Local port of the T3 server. clanker-tailscale-up in the JsFlowdora justfile points
+  # the Tailscale route to it.
+  t3Port = 3773;
+  # Telemetry off. These two are conventions that many tools read, so they are set for
+  # every shell and every service in the box.
+  telemetryOff = {
+    DO_NOT_TRACK = "1";
+    OTEL_SDK_DISABLED = "true";
+  };
+  # T3's own switches, set on the T3 service together with the two above. Its own
+  # OpenTelemetry switch wins over the general one:
+  # https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/packages/shared/src/otelEnvironment.ts#L254-L310
+  # https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/packages/shared/src/otelEnvironment.ts#L345-L362
+  # https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/apps/server/src/telemetry/AnalyticsService.ts#L150-L164
+  t3TelemetryOff = {
+    T3CODE_TELEMETRY_ENABLED = "false";
+    T3CODE_OTEL_SDK_DISABLED = "true";
+  };
 in
 {
   imports = [
@@ -45,6 +57,8 @@ in
   users.users.clanker = {
     isNormalUser = true;
     uid = 1000;
+    # Starts the user's systemd manager at boot, with no login, for the T3 server below.
+    linger = true;
     shell = pkgs.zsh;
   };
   programs.zsh.enable = true; # required for zsh to be a login shell
@@ -64,9 +78,7 @@ in
     ++ (with pkgs; [
       git
       codex
-      # T3 Code's headless server (`t3 serve`), which the desktop app pairs with. It
-      # finds claude and codex on PATH and uses their own logins. Pinned in pkgs/t3-server.
-      (callPackage ../../../pkgs/t3-server { })
+      t3-server
       # Same signed-manifest pin as home/modules/claude-code.
       (claude-code.override {
         manifest = lib.importJSON ../../../home/modules/claude-code/manifest.json;
@@ -77,12 +89,67 @@ in
   # so do the prebuilt tools that agents install through npm, pip and the like.
   programs.nix-ld.enable = true;
 
-  # T3 Code sends usage telemetry by default; this is its documented opt-out.
-  environment.variables.T3CODE_TELEMETRY_ENABLED = "false";
+  # The general telemetry switches, for every shell and every service.
+  environment.variables = telemetryOff;
+  systemd.globalEnvironment = telemetryOff;
 
-  # The only way in from outside: the VM joins the tailnet as its own tagged device.
-  # It is not joined yet at first boot; that needs an auth key supplied at runtime.
+  # Tailnet access. `just flowdora clanker-tailscale-up` joins the box and makes the HTTPS
+  # route to the T3 server.
   services.tailscale.enable = true;
+  services.tailscale.disableUpstreamLogging = true;
+
+  # No firewall port is opened for Tailscale Serve, and none is needed. tailscaled takes
+  # tailnet TCP to a Serve port into its own userspace stack and never writes those
+  # packets to tailscale0, so the firewall of the box never sees them:
+  # https://github.com/tailscale/tailscale/blob/v1.104.6/wgengine/netstack/netstack.go#L1281-L1306
+  # https://github.com/tailscale/tailscale/blob/v1.104.6/wgengine/netstack/netstack.go#L1472-L1513
+  # The certificate comes by ACME DNS-01 through the Tailscale control server, so there
+  # is no inbound port 80 either:
+  # https://github.com/tailscale/tailscale/blob/v1.104.6/feature/acme/cert.go#L258-L261
+
+  # The T3 server, as the agent user. T3's own installer (`t3 up`) writes a systemd user
+  # unit; this is a system unit so that NixOS declares it.
+  # Its settings follow the unit that T3 generates:
+  #   https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/apps/server/src/cloud/bootService.ts#L109-L150
+  # No --tailscale-serve: T3 would then try to make the route itself, which fails
+  # without the operator right, and remove it when it stops:
+  # https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/apps/server/src/server.ts#L1046-L1183
+  # No PATH is set here: T3 takes PATH from the login shell of the user:
+  #   https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/apps/server/src/os-jank.ts#L97-L127
+  # T3 puts each agent in a memory-limited group under the user's systemd manager, which it
+  # finds through XDG_RUNTIME_DIR:
+  #   https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/apps/server/src/process/agentScope.ts#L165-L187
+  systemd.services.t3-server = {
+    description = "T3 Code server";
+    wantedBy = [ "multi-user.target" ];
+    wants = [
+      "network-online.target"
+      "user@${toString config.users.users.clanker.uid}.service"
+    ];
+    after = [
+      "network-online.target"
+      "user@${toString config.users.users.clanker.uid}.service"
+    ];
+    environment =
+      telemetryOff
+      // t3TelemetryOff
+      // {
+        XDG_RUNTIME_DIR = "/run/user/${toString config.users.users.clanker.uid}";
+      };
+    serviceConfig = {
+      User = "clanker";
+      WorkingDirectory = "/home/clanker";
+      # Listens on the box itself only; Tailscale Serve forwards to it. The port is fixed
+      # because the route that clanker-tailscale-up makes points to it.
+      ExecStart = "${t3-server}/bin/t3 serve --host 127.0.0.1 --port ${toString t3Port}";
+      # Agents that get no group of their own run in the control group of this unit; with
+      # OOMPolicy=stop, the unit would stop when one of them is killed for memory use.
+      OOMPolicy = "continue";
+      KillMode = "mixed";
+      Restart = "always";
+      RestartSec = 5;
+    };
+  };
 
   # Keeps the box in line with the repo. JsFlowdora publishes a committed copy of this
   # repo into a folder that Incus mounts read-only at ${hostShare}
@@ -174,5 +241,7 @@ in
 
   # The Incus image module turns sshd on; the host uses `incus exec` instead.
   services.openssh.enable = lib.mkForce false;
-  networking.firewall.enable = true; # no inbound ports open
+  # No inbound port is open on the box's own network. The tailnet policy decides what
+  # may reach the box over the tailnet.
+  networking.firewall.enable = true;
 }
