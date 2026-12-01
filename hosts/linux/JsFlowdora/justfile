@@ -385,9 +385,10 @@ clanker-tailscale-up name="":
     echo "✓ $n is on the tailnet with the tag tag:clanker, with HTTPS routed to its T3 server."
   done
 
-# Checks a box that is on the tailnet. Changes nothing: the Tailscale commands run as the
-# agent user repeat the current values, and must be refused with "denied".
-# Tailscale's denials: https://github.com/tailscale/tailscale/blob/v1.104.6/ipn/localapi/localapi.go#L1011-L1023
+# Checks a box that is on the tailnet. Changes nothing: the one Tailscale command run as
+# the agent user sets the host name the box already has, and must be refused with
+# "denied". Settings, Serve and sign-in all need the same write right:
+#   https://github.com/tailscale/tailscale/blob/v1.104.6/ipn/localapi/localapi.go#L1011-L1023
 #   https://github.com/tailscale/tailscale/blob/v1.104.6/ipn/localapi/serve.go#L25-L49
 [doc('Check that a box is tagged, routes HTTPS to T3, refuses Tailscale changes by the agent user and cannot reach other devices')]
 [group('clanker')]
@@ -400,7 +401,10 @@ clanker-check name="":
   sudo -v
   source "{{source_directory()}}/clanker-scripts/functions.sh"
   names="$(select_boxes "{{name}}" running)"
-  if [ -z "$names" ]; then
+  if [ -z "$names" ] && [ -n "{{name}}" ]; then
+    echo "Error: {{name}} does not run, so it was not checked." >&2
+    exit 1
+  elif [ -z "$names" ]; then
     echo "No declared box runs."
     exit 0
   fi
@@ -426,11 +430,11 @@ clanker-check name="":
       bad "no HTTPS route to T3"
     fi
 
-    for cmd in "tailscale set --hostname=$n" \
-      "tailscale serve --bg --https=443 http://127.0.0.1:$t3_port" \
-      "tailscale up --hostname=$n --advertise-tags=tag:clanker --accept-dns=false"; do
-      if grep -qi denied <<<"$(agent "$cmd")"; then ok "clanker is refused: ${cmd%% --*}"; else bad "clanker is not refused: ${cmd%% --*}"; fi
-    done
+    if grep -qi denied <<<"$(agent "tailscale set --hostname=$n")"; then
+      ok "clanker cannot change Tailscale"
+    else
+      bad "clanker can change Tailscale"
+    fi
 
     [ "$(prop t3-server ActiveState)" = active ] && ok "T3 runs" || bad "T3 does not run"
     [ "$(prop t3-server User)" = clanker ] && ok "T3 runs as clanker" || bad "T3 does not run as clanker"
