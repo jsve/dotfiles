@@ -423,6 +423,8 @@ clanker-check name="":
     else
       bad "not on the tailnet with tag:clanker"
     fi
+    dns="$(jq -r '.Self.DNSName // "" | split(".")[0]' <<<"$status" 2>/dev/null || true)"
+    [ "$dns" = "$n" ] && ok "tailnet name matches the Incus name" || bad "tailnet name is '$dns', not '$n'"
     serve="$(box "$guest_bin/tailscale" serve status --json 2>/dev/null || true)"
     if jq -e --arg p "http://127.0.0.1:$t3_port" '[.Web[]?.Handlers[]?.Proxy] | index($p) != null' <<<"$serve" > /dev/null 2>&1; then
       ok "HTTPS route to T3"
