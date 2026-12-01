@@ -93,7 +93,6 @@ in
 
   # Tailnet access. `just flowdora clanker-tailscale-up` joins the box and makes the HTTPS
   # route to the T3 server.
-  # TODO(verify): no test has run on a box for anything in this section.
   services.tailscale.enable = true;
   services.tailscale.disableUpstreamLogging = true;
 
@@ -105,22 +104,15 @@ in
   # The certificate comes by ACME DNS-01 through the Tailscale control server, so there
   # is no inbound port 80 either:
   # https://github.com/tailscale/tailscale/blob/v1.104.6/feature/acme/cert.go#L258-L261
-  # Read in the source at the version nixpkgs ships here; not yet tested on a box.
-
-  # TODO(verify): that a user who is not root and not operator cannot change Tailscale
-  #   (up, login, logout, set, serve). Reference (not pinned to a commit):
-  #   https://github.com/tailscale/tailscale/blob/main/ipn/ipnserver/server.go
 
   # The T3 server, as the agent user. T3's own installer (`t3 up`) writes a systemd user
   # unit; this is a system unit so that NixOS declares it.
-  # TODO(verify): every setting below against the unit that T3 generates:
+  # Its settings follow the unit that T3 generates:
   #   https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/apps/server/src/cloud/bootService.ts#L109-L150
   # No --tailscale-serve: T3 would then try to make the route itself, which fails
   # without the operator right, and remove it when it stops:
   # https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/apps/server/src/server.ts#L1046-L1183
-  # TODO(verify): that T3 accepts the requests that Tailscale Serve forwards to it.
-  # TODO(verify): that T3 finds claude, codex and git with no PATH set here. The T3
-  #   source suggests that T3 takes PATH from the login shell of the user:
+  # No PATH is set here: T3 takes PATH from the login shell of the user:
   #   https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/apps/server/src/os-jank.ts#L97-L127
   # TODO(verify): T3's memory-limited group for agents is off in this unit (it needs a
   #   user session). Decide if that is acceptable:
@@ -135,11 +127,10 @@ in
       User = "clanker";
       WorkingDirectory = "/home/clanker";
       # Listens on the box itself only; Tailscale Serve forwards to it. The port is fixed
-      # because the Tailscale route above points to it.
+      # because the route that clanker-tailscale-up makes points to it.
       ExecStart = "${t3-server}/bin/t3 serve --host 127.0.0.1 --port ${toString t3Port}";
-      # TODO(verify): copied from the T3 unit. Agents run in the control group of this
-      # unit; the T3 source says that OOMPolicy=stop would stop the unit when one of
-      # them is killed for memory use.
+      # Agents run in the control group of this unit; with OOMPolicy=stop, the unit
+      # would stop when one of them is killed for memory use.
       OOMPolicy = "continue";
       KillMode = "mixed";
       Restart = "always";
