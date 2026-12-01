@@ -80,16 +80,7 @@ This repository manages system and user configurations across macOS (via nix-dar
 - Requires explicit PATH setup via `systemd.user.sessionVariables`
 - Everything managed at user-level through home-manager
 
-**Clanker boxes (sandboxed coding-agent VMs on JsFlowdora):**
-- NixOS guests built from `hosts/vms/clanker-boxes/base.nix` and run as Incus VMs
-- A guest can reach the public internet and nothing on the host, LAN or other guests; this is enforced twice, by an Incus network ACL and by firewalld
-- Managed with `just flowdora clanker-host-setup`, `clanker-image`, `clanker-launch <name>`, `clanker-publish`, `clanker-update [name]` and `clanker-resources [name]`
-- `clanker-tailscale-up [name]` joins boxes to the tailnet as tagged devices and routes HTTPS to their T3 server, and `clanker-t3-pair <name>` prints a link that pairs the T3 app with a box (not tested yet; see the TODO comments at both)
-- JsFlowdora builds one starter image. After that each box rebuilds itself, at boot and on `clanker-update`, from a committed copy of this repo that `clanker-publish` places in a folder mounted read-only into the boxes; boxes never pull from GitHub
-- A named box is a file `hosts/vms/clanker-boxes/boxes/<name>.nix` that builds on `base.nix` and overrides what it needs. Every clanker box has such a file; the recipes refuse a name without one and act only on an Incus VM with the `clanker-box` profile, which `clanker-launch` gives every box
-- Every box gets 4 CPUs, 8GiB memory and a 50GiB disk unless its file sets `clanker.resources` (`resources.nix`); the host reads these with `nix eval` and gives them to Incus at `clanker-launch`, `clanker-update` and `clanker-resources`
-- Guests import `home/core.nix`, so anything added there lands in every agent VM
-- Secrets never go in this repo or in anything the flake reads
+**Clanker boxes:** sandboxed coding-agent VMs on JsFlowdora; see [hosts/vms/clanker-boxes/README.md](hosts/vms/clanker-boxes/README.md)
 
 **Shared Configuration:**
 - `system-packages-list.nix` defines packages once, used differently per platform
@@ -117,31 +108,6 @@ Nix-homebrew can install [Homebrew](https://brew.sh/) (if you already installed 
 ```
 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
 ```
-
-### T3 Code app on the Mac
-
-The app has no setting for telemetry. A [managed policy](https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/docs/user/managed-policy.md) turns it off, together with the app's own updates and T3 Connect (T3's cloud relay):
-
-```bash
-sudo mkdir -p "/Library/Application Support/T3Code"
-sudo tee "/Library/Application Support/T3Code/policy.json" >/dev/null <<'EOF'
-{
-  "schemaVersion": 1,
-  "organization": "Personal",
-  "limits": {
-    "telemetry": false,
-    "connect": false,
-    "updates": { "mode": "off" }
-  }
-}
-EOF
-```
-
-- T3 reads the policy only at startup, so restart the app after a change
-- To see that it applies: Settings → Sharing & access shows T3 Connect as disabled, with a tooltip saying the policy prevents it. The app shows no sign of the telemetry setting
-- T3 does not start if the policy is invalid; delete the file to undo it
-- With updates off, the app never updates itself; install newer releases yourself
-- To add a box: run `just flowdora clanker-t3-pair <name>` and paste the link in Settings → Environments → Add environment → Remote link
 
 ### Youtubers
 
