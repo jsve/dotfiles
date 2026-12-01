@@ -306,17 +306,22 @@ clanker-resources name="": clanker-publish
   source "{{source_directory()}}/clanker-scripts/functions.sh"
   names="$(select_boxes "{{name}}")"
   failed=""
+  grown=""
   for n in $names; do
     if resources="$(box_resources "$n")" \
       && read -r cpus memory disk <<<"$resources" \
+      && old_disk="$(sudo incus config device get "$n" root size)" \
       && sudo incus config set "$n" limits.cpu="$cpus" limits.memory="${memory}GiB" \
       && sudo incus config device set "$n" root size="${disk}GiB"; then
       echo "✓ $n: $cpus CPUs, ${memory}GiB memory, ${disk}GiB disk"
+      [ "$old_disk" = "${disk}GiB" ] || grown="$grown $n"
     else
       failed="$failed $n"
     fi
   done
-  echo "A larger disk on a running box applies at its next restart: sudo incus restart <name>"
+  if [ -n "$grown" ]; then
+    echo "The new disk size applies when the box next starts:$grown. For a box that runs: sudo incus restart <name>"
+  fi
   if [ -n "$failed" ]; then
     echo "Error: could not size:$failed" >&2
     exit 1
