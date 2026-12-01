@@ -141,9 +141,6 @@ in
     wantedBy = [ "multi-user.target" ];
     wants = [ "network-online.target" ];
     after = [ "network-online.target" ];
-    # TODO(verify): with this, a configuration update does not restart the server and
-    # the agent sessions under it.
-    restartIfChanged = false;
     environment = telemetryOff // t3TelemetryOff;
     serviceConfig = {
       User = "clanker";
