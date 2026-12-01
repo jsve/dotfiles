@@ -461,7 +461,7 @@ clanker-check name="":
     # Only devices that are online: for those, a timeout means the tailnet dropped the
     # connection, and a refusal or an answer means it got through.
     peers="$(jq -r '.Peer // {} | .[] | select(.Online == true) | .TailscaleIPs[0] // empty' <<<"$status" 2>/dev/null || true)"
-    [ -n "$peers" ] || bad "no other device is online, so outbound access was not tried"
+    [ -n "$peers" ] || bad "outbound access not tried: no other device on the tailnet is online. Bring one online and run this again"
     for ip in $peers; do
       for port in 22 443; do
         if box "$guest_bin/timeout" 4 "$guest_bin/bash" -c "</dev/tcp/$ip/$port" 2>/dev/null; then rc=0; else rc=$?; fi
