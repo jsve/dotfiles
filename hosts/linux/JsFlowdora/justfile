@@ -386,7 +386,7 @@ clanker-tailscale-up name="":
   done
 
 # Checks a box that is on the tailnet. Changes nothing: the one Tailscale command run as
-# the agent user sets the host name the box already has, and must be refused with
+# the agent user sets the host name that Tailscale already has, and must be refused with
 # "denied". Settings, Serve and sign-in all need the same write right:
 #   https://github.com/tailscale/tailscale/blob/v1.104.6/ipn/localapi/localapi.go#L1011-L1023
 #   https://github.com/tailscale/tailscale/blob/v1.104.6/ipn/localapi/serve.go#L25-L49
@@ -430,7 +430,10 @@ clanker-check name="":
       bad "no HTTPS route to T3"
     fi
 
-    if grep -qi denied <<<"$(agent "tailscale set --hostname=$n")"; then
+    hostname="$(box "$guest_bin/tailscale" debug prefs 2>/dev/null | jq -r '.Hostname // empty' 2>/dev/null || true)"
+    if [[ ! "$hostname" =~ ^[A-Za-z0-9-]+$ ]]; then
+      bad "could not test whether clanker can change Tailscale: no host name is set in Tailscale"
+    elif grep -qi denied <<<"$(agent "tailscale set --hostname=$hostname")"; then
       ok "clanker cannot change Tailscale"
     else
       bad "clanker can change Tailscale"
