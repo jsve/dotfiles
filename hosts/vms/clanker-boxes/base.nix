@@ -93,6 +93,39 @@ in
   environment.variables = telemetryOff;
   systemd.globalEnvironment = telemetryOff;
 
+  # The agents' own settings, managed so that the agent user cannot override them:
+  # telemetry off, and fewer credentials in the environment of the commands the agents run.
+  #   https://code.claude.com/docs/en/env-vars.md
+  #   https://code.claude.com/docs/en/managed-settings.md
+  environment.etc."claude-code/managed-settings.json".text = builtins.toJSON {
+    env = {
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
+      CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL = "1";
+      CLAUDE_CODE_SUBPROCESS_ENV_SCRUB = "1";
+    };
+  };
+  # Codex reads this file last, over every other config. Upstream calls it legacy, so check
+  # that it still applies on each Codex update.
+  #   https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/config/src/loader/README.md#L26-L29
+  #   https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/config/src/config_toml.rs#L551-L574
+  #   https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/config/src/shell_environment_policy.rs#L135-L136
+  environment.etc."codex/managed_config.toml".text = ''
+    check_for_update_on_startup = false
+
+    [analytics]
+    enabled = false
+
+    [feedback]
+    enabled = false
+
+    [otel]
+    metrics_exporter = "none"
+
+    [shell_environment_policy]
+    inherit = "all"
+    ignore_default_excludes = false
+  '';
+
   # Tailnet access. `just flowdora clanker-tailscale-up` joins the box and makes the HTTPS
   # route to the T3 server.
   services.tailscale.enable = true;
