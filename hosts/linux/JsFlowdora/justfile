@@ -343,8 +343,11 @@ clanker-tailnet-join name="":
   sudo -v
   status_json() { sudo incus exec "$1" -- "$guest_bin/tailscale" status --json 2>/dev/null || true; }
   joined() { local s; s="$(status_json "$1")"; grep -q '"BackendState": *"Running"' <<<"$s"; }
-  tagged() {
-    status_json "$1" | sudo incus exec "$1" -- "$guest_bin/jq" -e '(.Self.Tags // []) | index("tag:clanker") != null' > /dev/null
+  # Fails when the status cannot be read, so that a failed read never counts as "no tag".
+  tags() {
+    local s
+    s="$(sudo incus exec "$1" -- "$guest_bin/tailscale" status --json)" || return 1
+    jq -r '(.Self.Tags // []) | join(" ")' <<<"$s"
   }
   source "{{source_directory()}}/clanker-scripts/functions.sh"
   names="$(select_boxes "{{name}}" running)"
@@ -362,9 +365,16 @@ clanker-tailnet-join name="":
       sudo incus exec "$n" -- "$guest_bin/tailscale" up --qr \
         --advertise-tags=tag:clanker --hostname="$n" --accept-dns=false
     fi
-    if ! tagged "$n"; then
-      sudo incus exec "$n" -- "$guest_bin/tailscale" logout || true
-      echo "Error: $n does not have the tag tag:clanker. It was signed out of the tailnet." >&2
+    if ! t="$(tags "$n")"; then
+      echo "Error: could not read the Tailscale status of $n. Run the join again." >&2
+      exit 1
+    fi
+    if [[ " $t " != *" tag:clanker "* ]]; then
+      if sudo incus exec "$n" -- "$guest_bin/tailscale" logout; then
+        echo "Error: $n does not have the tag tag:clanker. It was signed out of the tailnet." >&2
+      else
+        echo "Error: $n does not have the tag tag:clanker, and signing it out failed." >&2
+      fi
       echo "Remove '$n' on the Machines page of the Tailscale console if it is listed there." >&2
       exit 1
     fi
