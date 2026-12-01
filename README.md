@@ -118,6 +118,29 @@ Nix-homebrew can install [Homebrew](https://brew.sh/) (if you already installed 
 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
 ```
 
+### T3 Code app on the Mac
+
+The app has no setting for telemetry. A [managed policy](https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/docs/user/managed-policy.md) turns it off, together with the app's own updates and T3 Connect (T3's cloud relay):
+
+```bash
+sudo mkdir -p "/Library/Application Support/T3Code"
+sudo tee "/Library/Application Support/T3Code/policy.json" >/dev/null <<'EOF'
+{
+  "schemaVersion": 1,
+  "organization": "Personal",
+  "limits": {
+    "telemetry": false,
+    "connect": false,
+    "updates": { "mode": "off" }
+  }
+}
+EOF
+```
+
+- T3 reads the policy only at startup, so restart the app after a change
+- T3 does not start if the policy is invalid; delete the file to undo it
+- With updates off, the app never updates itself; install newer releases yourself
+
 ### Youtubers
 
  - https://www.youtube.com/watch?v=qUmZtC6ts0M
