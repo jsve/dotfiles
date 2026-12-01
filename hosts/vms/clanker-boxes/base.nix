@@ -12,7 +12,8 @@ let
   hostShare = "/mnt/host";
   # T3 Code's headless server, which the desktop app pairs with. Pinned in pkgs/t3-server.
   t3-server = pkgs.callPackage ../../../pkgs/t3-server { };
-  # Local port of the T3 server; the Tailscale route points to it.
+  # Local port of the T3 server. clanker-tailscale-up in the JsFlowdora justfile points
+  # the Tailscale route to it.
   t3Port = 3773;
   # Telemetry off. These two are conventions that many tools read, so they are set for
   # every shell and every service in the box.
@@ -90,7 +91,8 @@ in
   environment.variables = telemetryOff;
   systemd.globalEnvironment = telemetryOff;
 
-  # Tailnet access. The box is joined by `just flowdora clanker-tailnet-join`.
+  # Tailnet access. `just flowdora clanker-tailscale-up` joins the box and makes the HTTPS
+  # route to the T3 server.
   # TODO(verify): no test has run on a box for anything in this section.
   services.tailscale.enable = true;
   services.tailscale.disableUpstreamLogging = true;
@@ -105,29 +107,15 @@ in
   # https://github.com/tailscale/tailscale/blob/v1.104.6/feature/acme/cert.go#L258-L261
   # Read in the source at the version nixpkgs ships here; not yet tested on a box.
 
-  # Makes the HTTPS route from the tailnet to the T3 server. Started by the join recipe
-  # as root, so that the agent user needs no Tailscale operator right.
-  # TODO(verify): that a route made by root stays after a restart of the box.
-  #   Reference: https://tailscale.com/kb/1242/tailscale-serve
   # TODO(verify): that a user who is not root and not operator cannot change Tailscale
   #   (up, login, logout, set, serve). Reference (not pinned to a commit):
   #   https://github.com/tailscale/tailscale/blob/main/ipn/ipnserver/server.go
-  # The same route that T3 makes itself with --tailscale-serve:
-  # https://github.com/pingdotgg/t3code/blob/ca81b7b97a1c4b91e5ac25768d0f6629f37732fd/packages/tailscale/src/tailscale.ts#L466-L485
-  # TODO(verify): what this does when HTTPS is not enabled on the tailnet. The T3 source
-  #   says that `tailscale serve` then exits 0 having done nothing, or waits for input.
-  systemd.services.clanker-tailnet-serve = {
-    description = "Publish the T3 server on the tailnet over HTTPS";
-    after = [ "tailscaled.service" ];
-    serviceConfig.Type = "oneshot";
-    serviceConfig.ExecStart = "${config.services.tailscale.package}/bin/tailscale serve --bg --https=443 http://127.0.0.1:${toString t3Port}";
-  };
 
   # The T3 server, as the agent user. T3's own installer (`t3 up`) writes a systemd user
   # unit; this is a system unit so that NixOS declares it.
   # TODO(verify): every setting below against the unit that T3 generates:
   #   https://github.com/pingdotgg/t3code/blob/ca81b7b97a1c4b91e5ac25768d0f6629f37732fd/apps/server/src/cloud/bootService.ts#L109-L150
-  # No --tailscale-serve: T3 would then try to make the route above itself, which fails
+  # No --tailscale-serve: T3 would then try to make the route itself, which fails
   # without the operator right, and remove it when it stops:
   # https://github.com/pingdotgg/t3code/blob/ca81b7b97a1c4b91e5ac25768d0f6629f37732fd/apps/server/src/server.ts#L1043-L1180
   # TODO(verify): that T3 accepts the requests that Tailscale Serve forwards to it.

@@ -84,7 +84,7 @@ This repository manages system and user configurations across macOS (via nix-dar
 - NixOS guests built from `hosts/vms/clanker-boxes/base.nix` and run as Incus VMs
 - A guest can reach the public internet and nothing on the host, LAN or other guests; this is enforced twice, by an Incus network ACL and by firewalld
 - Managed with `just flowdora clanker-host-setup`, `clanker-image`, `clanker-launch <name>`, `clanker-publish`, `clanker-update [name]` and `clanker-resources [name]`
-- `clanker-tailnet-join [name]` joins boxes to the tailnet as tagged devices and `clanker-t3-pair <name>` prints a link that pairs the T3 app with a box (not tested yet; see the TODO comments at both)
+- `clanker-tailscale-up [name]` joins boxes to the tailnet as tagged devices and routes HTTPS to their T3 server, and `clanker-t3-pair <name>` prints a link that pairs the T3 app with a box (not tested yet; see the TODO comments at both)
 - JsFlowdora builds one starter image. After that each box rebuilds itself, at boot and on `clanker-update`, from a committed copy of this repo that `clanker-publish` places in a folder mounted read-only into the boxes; boxes never pull from GitHub
 - A named box is a file `hosts/vms/clanker-boxes/boxes/<name>.nix` that builds on `base.nix` and overrides what it needs. Every clanker box has such a file; the recipes refuse a name without one and act only on an Incus VM with the `clanker-box` profile, which `clanker-launch` gives every box
 - Every box gets 4 CPUs, 8GiB memory and a 50GiB disk unless its file sets `clanker.resources` (`resources.nix`); the host reads these with `nix eval` and gives them to Incus at `clanker-launch`, `clanker-update` and `clanker-resources`

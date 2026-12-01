@@ -332,14 +332,19 @@ clanker-resources name="": clanker-publish
 # TODO(verify): the check of the tag after the join (field Self.Tags of
 #   `tailscale status --json`), and that `tailscale logout` removes access at once.
 # QR sign-in was chosen over an auth key, so that no key is stored anywhere.
-[doc('Join one box, or all declared boxes that have not joined, to the tailnet; you approve each by QR code')]
+# The HTTPS route is the same one that T3 makes itself with --tailscale-serve:
+#   https://github.com/pingdotgg/t3code/blob/ca81b7b97a1c4b91e5ac25768d0f6629f37732fd/packages/tailscale/src/tailscale.ts#L466-L485
+# TODO(verify): that the route stays after a restart of the box.
+#   Reference: https://tailscale.com/kb/1242/tailscale-serve
+[doc('Join one box, or every running declared box, to the tailnet by QR code, and route HTTPS to its T3 server')]
 [group('clanker')]
 [linux]
-clanker-tailnet-join name="":
+clanker-tailscale-up name="":
   #!/usr/bin/env bash
   set -euo pipefail
   trap 'echo; echo "Interrupted." >&2; exit 130' INT
   guest_bin=/run/current-system/sw/bin
+  t3_port=3773 # t3Port in hosts/vms/clanker-boxes/base.nix
   sudo -v
   status_json() { sudo incus exec "$1" -- "$guest_bin/tailscale" status --json 2>/dev/null || true; }
   joined() { local s; s="$(status_json "$1")"; grep -q '"BackendState": *"Running"' <<<"$s"; }
@@ -360,8 +365,8 @@ clanker-tailnet-join name="":
     if joined "$n"; then
       echo "== $n is already on the tailnet; not joined again."
     else
-      echo "== $n asks to join with the name '$n' and the tag tag:clanker."
-      echo "   The sign-in page may not show the tag. Check that it names '$n' before you approve."
+      echo "== $n: this sign-in should give the box the name '$n' and the tag tag:clanker."
+      echo "   The QR page does not show these. Check both on the Machines page of the Tailscale console."
       sudo incus exec "$n" -- "$guest_bin/tailscale" up --qr \
         --advertise-tags=tag:clanker --hostname="$n" --accept-dns=false
     fi
@@ -378,8 +383,8 @@ clanker-tailnet-join name="":
       echo "Remove '$n' on the Machines page of the Tailscale console if it is listed there." >&2
       exit 1
     fi
-    sudo incus exec "$n" -- "$guest_bin/systemctl" start clanker-tailnet-serve
-    echo "✓ $n is on the tailnet with the tag tag:clanker."
+    sudo incus exec "$n" -- "$guest_bin/tailscale" serve --bg --https=443 "http://127.0.0.1:$t3_port"
+    echo "✓ $n is on the tailnet with the tag tag:clanker, with HTTPS routed to its T3 server."
   done
 
 # Prints a one-time link that pairs the T3 app with the server in a box. Run it in your
@@ -406,7 +411,7 @@ clanker-t3-pair name:
   dns="$(sudo incus exec "$n" -- "$guest_bin/tailscale" status --json \
     | sudo incus exec "$n" -- "$guest_bin/jq" -r '.Self.DNSName | rtrimstr(".")')"
   if [[ ! "$dns" =~ ^[A-Za-z0-9.-]+$ ]]; then
-    echo "Error: $n has no tailnet name. Join it first: just flowdora clanker-tailnet-join $n" >&2
+    echo "Error: $n has no tailnet name. Join it first: just flowdora clanker-tailscale-up $n" >&2
     exit 1
   fi
   sudo incus exec "$n" -- su - clanker -c "t3 auth pairing create --base-url https://$dns/"
