@@ -57,6 +57,8 @@ in
   users.users.clanker = {
     isNormalUser = true;
     uid = 1000;
+    # Starts the user's systemd manager at boot, with no login, for the T3 server below.
+    linger = true;
     shell = pkgs.zsh;
   };
   programs.zsh.enable = true; # required for zsh to be a login shell
@@ -114,15 +116,23 @@ in
   # https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/apps/server/src/server.ts#L1046-L1183
   # No PATH is set here: T3 takes PATH from the login shell of the user:
   #   https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/apps/server/src/os-jank.ts#L97-L127
-  # TODO(verify): T3's memory-limited group for agents is off in this unit (it needs a
-  #   user session). Decide if that is acceptable:
+  # T3 puts each agent in a memory-limited group under the user's systemd manager, which it
+  # finds through XDG_RUNTIME_DIR:
   #   https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/apps/server/src/process/agentScope.ts#L165-L187
   systemd.services.t3-server = {
     description = "T3 Code server";
     wantedBy = [ "multi-user.target" ];
-    wants = [ "network-online.target" ];
-    after = [ "network-online.target" ];
-    environment = telemetryOff // t3TelemetryOff;
+    wants = [
+      "network-online.target"
+      "user@${toString config.users.users.clanker.uid}.service"
+    ];
+    after = [
+      "network-online.target"
+      "user@${toString config.users.users.clanker.uid}.service"
+    ];
+    environment = telemetryOff // t3TelemetryOff // {
+      XDG_RUNTIME_DIR = "/run/user/${toString config.users.users.clanker.uid}";
+    };
     serviceConfig = {
       User = "clanker";
       WorkingDirectory = "/home/clanker";

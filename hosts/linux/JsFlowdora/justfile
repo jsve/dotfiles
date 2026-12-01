@@ -326,9 +326,6 @@ clanker-resources name="": clanker-publish
 # is signed in to the tailnet as an admin. With no name: every declared box that runs
 # and has not joined.
 # Tags: https://tailscale.com/kb/1068/tags
-# TODO(verify): that a join with a tag fails when the person who approves is not an
-#   owner of the tag.
-# TODO(verify): that `tailscale logout` removes access at once.
 # QR sign-in was chosen over an auth key, so that no key is stored anywhere.
 # The HTTPS route is the same one that T3 makes itself with --tailscale-serve:
 #   https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/packages/tailscale/src/tailscale.ts#L466-L485
@@ -446,6 +443,14 @@ clanker-check name="":
     for want in DO_NOT_TRACK=1 OTEL_SDK_DISABLED=true T3CODE_TELEMETRY_ENABLED=false T3CODE_OTEL_SDK_DISABLED=true; do
       [[ " $env " == *" $want "* ]] && ok "T3 has $want" || bad "T3 lacks $want"
     done
+    # The probe that T3 makes before it puts agents in their own memory-limited group.
+    uid="$(box "$guest_bin/id" -u clanker)"
+    [[ " $env " == *" XDG_RUNTIME_DIR=/run/user/$uid "* ]] && ok "T3 has XDG_RUNTIME_DIR" || bad "T3 lacks XDG_RUNTIME_DIR"
+    if box su - clanker -c "XDG_RUNTIME_DIR=/run/user/$uid $guest_bin/systemd-run --user --scope --quiet --collect --property=Delegate=yes -- true" > /dev/null 2>&1; then
+      ok "agents can get their own memory-limited group"
+    else
+      bad "agents cannot get their own memory-limited group"
+    fi
     [[ " $(prop tailscaled Environment) " == *" TS_NO_LOGS_NO_SUPPORT=true "* ]] \
       && ok "Tailscale sends no logs upstream" || bad "Tailscale may send logs upstream"
 
