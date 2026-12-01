@@ -141,6 +141,7 @@ EOF
 - To see that it applies: Settings → Sharing & access shows T3 Connect as disabled, with a tooltip saying the policy prevents it. The app shows no sign of the telemetry setting
 - T3 does not start if the policy is invalid; delete the file to undo it
 - With updates off, the app never updates itself; install newer releases yourself
+- To add a box: run `just flowdora clanker-t3-pair <name>` and paste the link in Settings → Environments → Add environment → Remote link
 
 ### Youtubers
 
