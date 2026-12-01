@@ -23,9 +23,9 @@ let
   };
   # T3's own switches, set on the T3 service together with the two above. Its own
   # OpenTelemetry switch wins over the general one:
-  # https://github.com/pingdotgg/t3code/blob/ca81b7b97a1c4b91e5ac25768d0f6629f37732fd/packages/shared/src/otelEnvironment.ts#L254-L310
-  # https://github.com/pingdotgg/t3code/blob/ca81b7b97a1c4b91e5ac25768d0f6629f37732fd/packages/shared/src/otelEnvironment.ts#L345-L362
-  # https://github.com/pingdotgg/t3code/blob/ca81b7b97a1c4b91e5ac25768d0f6629f37732fd/apps/server/src/telemetry/AnalyticsService.ts#L125-L139
+  # https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/packages/shared/src/otelEnvironment.ts#L254-L310
+  # https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/packages/shared/src/otelEnvironment.ts#L345-L362
+  # https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/apps/server/src/telemetry/AnalyticsService.ts#L150-L164
   t3TelemetryOff = {
     T3CODE_TELEMETRY_ENABLED = "false";
     T3CODE_OTEL_SDK_DISABLED = "true";
@@ -114,17 +114,17 @@ in
   # The T3 server, as the agent user. T3's own installer (`t3 up`) writes a systemd user
   # unit; this is a system unit so that NixOS declares it.
   # TODO(verify): every setting below against the unit that T3 generates:
-  #   https://github.com/pingdotgg/t3code/blob/ca81b7b97a1c4b91e5ac25768d0f6629f37732fd/apps/server/src/cloud/bootService.ts#L109-L150
+  #   https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/apps/server/src/cloud/bootService.ts#L109-L150
   # No --tailscale-serve: T3 would then try to make the route itself, which fails
   # without the operator right, and remove it when it stops:
-  # https://github.com/pingdotgg/t3code/blob/ca81b7b97a1c4b91e5ac25768d0f6629f37732fd/apps/server/src/server.ts#L1043-L1180
+  # https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/apps/server/src/server.ts#L1046-L1183
   # TODO(verify): that T3 accepts the requests that Tailscale Serve forwards to it.
   # TODO(verify): that T3 finds claude, codex and git with no PATH set here. The T3
   #   source suggests that T3 takes PATH from the login shell of the user:
-  #   https://github.com/pingdotgg/t3code/blob/ca81b7b97a1c4b91e5ac25768d0f6629f37732fd/apps/server/src/os-jank.ts#L73-L103
+  #   https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/apps/server/src/os-jank.ts#L97-L127
   # TODO(verify): T3's memory-limited group for agents is off in this unit (it needs a
   #   user session). Decide if that is acceptable:
-  #   https://github.com/pingdotgg/t3code/blob/ca81b7b97a1c4b91e5ac25768d0f6629f37732fd/apps/server/src/process/agentScope.ts#L160-L182
+  #   https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/apps/server/src/process/agentScope.ts#L165-L187
   systemd.services.t3-server = {
     description = "T3 Code server";
     wantedBy = [ "multi-user.target" ];
