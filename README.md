@@ -138,6 +138,7 @@ EOF
 ```
 
 - T3 reads the policy only at startup, so restart the app after a change
+- To see that it applies: Settings → Sharing & access shows T3 Connect as disabled, with a tooltip saying the policy prevents it. The app shows no sign of the telemetry setting
 - T3 does not start if the policy is invalid; delete the file to undo it
 - With updates off, the app never updates itself; install newer releases yourself
 
