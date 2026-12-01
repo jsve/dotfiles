@@ -435,7 +435,7 @@ clanker-check name="":
     [ "$(prop t3-server ActiveState)" = active ] && ok "T3 runs" || bad "T3 does not run"
     [ "$(prop t3-server User)" = clanker ] && ok "T3 runs as clanker" || bad "T3 does not run as clanker"
     [[ "$(prop t3-server ExecStart)" == *"serve --host 127.0.0.1 --port $t3_port"* ]] \
-      && ok "T3 listens on 127.0.0.1:$t3_port only" || bad "T3 command is not as expected"
+      && ok "T3 started with --host 127.0.0.1 --port $t3_port" || bad "T3 command is not as expected"
     for want in KillMode=mixed OOMPolicy=continue Restart=always; do
       [ "$(prop t3-server "${want%%=*}")" = "${want#*=}" ] && ok "T3 $want" || bad "T3 not $want"
     done
@@ -454,9 +454,10 @@ clanker-check name="":
     [[ " $(prop tailscaled Environment) " == *" TS_NO_LOGS_NO_SUPPORT=true "* ]] \
       && ok "Tailscale sends no logs upstream" || bad "Tailscale may send logs upstream"
 
-    # A timeout means the tailnet dropped the connection; a refusal or an answer means it got through.
-    peers="$(jq -r '.Peer // {} | .[] | .TailscaleIPs[0] // empty' <<<"$status" 2>/dev/null || true)"
-    [ -n "$peers" ] || echo "  - no other devices visible to try"
+    # Only devices that are online: for those, a timeout means the tailnet dropped the
+    # connection, and a refusal or an answer means it got through.
+    peers="$(jq -r '.Peer // {} | .[] | select(.Online == true) | .TailscaleIPs[0] // empty' <<<"$status" 2>/dev/null || true)"
+    [ -n "$peers" ] || bad "no other device is online, so outbound access was not tried"
     for ip in $peers; do
       for port in 22 443; do
         if box "$guest_bin/timeout" 4 "$guest_bin/bash" -c "</dev/tcp/$ip/$port" 2>/dev/null; then rc=0; else rc=$?; fi

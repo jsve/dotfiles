@@ -4,7 +4,7 @@ Sandboxed coding-agent VMs on JsFlowdora.
 
 - NixOS guests built from `base.nix` and run as Incus VMs
 - A guest can reach the public internet and nothing on the host, LAN or other guests; this is enforced twice, by an Incus network ACL and by firewalld
-- Managed with `just flowdora clanker-host-setup`, `clanker-image`, `clanker-launch <name>`, `clanker-publish`, `clanker-update [name]` and `clanker-resources [name]`
+- Managed with `just flowdora clanker-host-setup`, `clanker-image`, `clanker-launch <name>`, `clanker-publish`, `clanker-update [name]`, `clanker-resources [name]` and `clanker-check [name]`
 - `clanker-tailscale-up [name]` joins boxes to the tailnet as tagged devices and routes HTTPS to their T3 server; `clanker-t3-pair <name>` prints a link that pairs the T3 app with a box
 - JsFlowdora builds one starter image. After that each box rebuilds itself, at boot and on `clanker-update`, from a committed copy of this repo that `clanker-publish` places in a folder mounted read-only into the boxes; boxes never pull from GitHub
 - Each box is a file in `boxes/`; see [boxes/README.md](boxes/README.md)

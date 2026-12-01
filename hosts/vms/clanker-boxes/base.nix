@@ -130,17 +130,20 @@ in
       "network-online.target"
       "user@${toString config.users.users.clanker.uid}.service"
     ];
-    environment = telemetryOff // t3TelemetryOff // {
-      XDG_RUNTIME_DIR = "/run/user/${toString config.users.users.clanker.uid}";
-    };
+    environment =
+      telemetryOff
+      // t3TelemetryOff
+      // {
+        XDG_RUNTIME_DIR = "/run/user/${toString config.users.users.clanker.uid}";
+      };
     serviceConfig = {
       User = "clanker";
       WorkingDirectory = "/home/clanker";
       # Listens on the box itself only; Tailscale Serve forwards to it. The port is fixed
       # because the route that clanker-tailscale-up makes points to it.
       ExecStart = "${t3-server}/bin/t3 serve --host 127.0.0.1 --port ${toString t3Port}";
-      # Agents run in the control group of this unit; with OOMPolicy=stop, the unit
-      # would stop when one of them is killed for memory use.
+      # Agents that get no group of their own run in the control group of this unit; with
+      # OOMPolicy=stop, the unit would stop when one of them is killed for memory use.
       OOMPolicy = "continue";
       KillMode = "mixed";
       Restart = "always";
