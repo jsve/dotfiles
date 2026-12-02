@@ -529,7 +529,7 @@ clanker-login-try name agent="claude":
     codex) login="codex login" ;;
     *) echo "Error: agent must be claude or codex" >&2; exit 1 ;;
   esac
-  # The Python of this flake's pinned nixpkgs, already in the store; no other packages.
+  # Python from this flake's pinned nixpkgs, standard library only.
   python="$(nix --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths \
     --inputs-from "{{justfile_directory()}}" nixpkgs#python313)/bin/python3"
   [ -x "$python" ] || { echo "Error: could not get Python from the flake" >&2; exit 1; }
@@ -537,7 +537,11 @@ clanker-login-try name agent="claude":
   browser="$(mktemp)"
   helper=""
   cleanup() {
-    if [ -n "$helper" ]; then kill "$helper" 2>/dev/null || true; fi
+    if [ -n "$helper" ]; then
+      # A moment for the listener to answer the browser before it stops.
+      for _ in 1 2 3; do kill -0 "$helper" 2>/dev/null || break; sleep 1; done
+      kill "$helper" 2>/dev/null || true
+    fi
     sudo -n incus exec "$n" -- "$guest_bin/rm" -f /tmp/clanker-browser /tmp/clanker-login-url || true
     rm -f "$browser"
   }

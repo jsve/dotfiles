@@ -12,6 +12,7 @@ Loopback redirects: https://www.rfc-editor.org/rfc/rfc8252#section-7.3
 
 import errno
 import http.server
+import os
 import re
 import select
 import signal
@@ -23,19 +24,34 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 GUEST_BIN = "/run/current-system/sw/bin"
 URL_FILE = "/tmp/clanker-login-url"
-URL_WAIT = 120
+# Both waits together stay under sudo's default 5 minute ticket.
+URL_WAIT = 30
 REDIRECT_WAIT = 240
 
-# Sign-in hosts and redirect path of each agent.
-#   Claude Code: redirect_uri http://localhost:<random port>/callback
-#   Codex: https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/login/src/server.rs#L197
+# What each agent's sign-in looks like. Only its own sign-in page, for its own client, is
+# opened here, so a box cannot get this browser to approve some other app.
+#   Claude Code (closed source; seen in 2.1.x): client and pages in its OAuth settings,
+#   redirect_uri http://localhost:<random port>/callback.
+#   Codex: https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/login/src/auth/manager.rs#L1897
+#   and https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/login/src/server.rs#L197
+#   Codex ends its login only when its /success page is loaded (server.rs#L474, #L503-L515).
 AGENTS = {
-    "claude": ({"claude.ai", "claude.com", "platform.claude.com"}, "/callback"),
-    "codex": ({"auth.openai.com"}, "/auth/callback"),
+    "claude": {
+        "pages": {("claude.com", "/cai/oauth/authorize"), ("claude.ai", "/oauth/authorize")},
+        "client_id": "9d1c250a-e61b-44d9-88ed-5944d1962f5e",
+        "callback": "/callback",
+        "finish": None,
+    },
+    "codex": {
+        "pages": {("auth.openai.com", "/oauth/authorize")},
+        "client_id": "app_EMoamEEZ73f0CkXaXp7hrann",
+        "callback": "/auth/callback",
+        "finish": "/success",
+    },
 }
 # The redirect values passed on to the box, and the characters they may hold.
-PASSED = ("code", "state", "error", "error_description")
-VALUE = re.compile(r"[A-Za-z0-9._~+/=:,()' -]{1,2048}")
+PASSED = ("code", "state", "error")
+VALUE = re.compile(r"[A-Za-z0-9._~+/=-]{1,2048}")
 
 child = None
 
@@ -46,22 +62,43 @@ def say(text):
     sys.stderr.flush()
 
 
-def in_box(box, args, timeout):
-    """Runs a command in the box and returns its output; nothing is read from this terminal."""
+def in_box(box, args, timeout, limit):
+    """Runs a command in the box; returns (sudo worked, at most `limit` bytes of output).
+
+    The box controls the output, so reading stops at the limit or the timeout, whichever
+    comes first, without waiting for the box to close it. Nothing reads this terminal.
+    """
     global child
     child = subprocess.Popen(
         ["sudo", "-n", "incus", "exec", "-T", box, "--", *args],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
     )
+    out = b""
+    deadline = time.monotonic() + timeout
+    fd = child.stdout.fileno()
+    while len(out) < limit:
+        left = deadline - time.monotonic()
+        if left <= 0 or not select.select([fd], [], [], left)[0]:
+            break
+        part = os.read(fd, limit - len(out))
+        if not part:
+            break
+        out += part
+    child.terminate()
     try:
-        out, _ = child.communicate(timeout=timeout)
+        child.wait(timeout=3)
     except subprocess.TimeoutExpired:
         child.kill()
-        out, _ = child.communicate()
+    # Only what is already there: a process left in the box may hold the pipe open.
+    errors = b""
+    if select.select([child.stderr], [], [], 0)[0]:
+        errors = os.read(child.stderr.fileno(), 4096)
+    child.stdout.close()
+    child.stderr.close()
     child = None
-    return out
+    return b"password is required" not in errors, out
 
 
 def stop(*_):
@@ -71,19 +108,24 @@ def stop(*_):
 
 
 def check_url(raw, agent):
-    """Returns (url, redirect host, port) when the URL is a sign-in page of the agent."""
-    hosts, path = AGENTS[agent]
+    """Returns (url, redirect host, port, state) when the URL is the agent's sign-in page."""
+    spec = AGENTS[agent]
     url = raw.strip()
     if len(url) > 8192 or not re.fullmatch(r"[\x21-\x7e]+", url):
         return None
     try:
         page = urlsplit(url)
-        if page.scheme != "https" or page.netloc not in hosts or page.fragment:
+        query = parse_qs(page.query, keep_blank_values=True)
+        if (
+            page.scheme != "https"
+            or (page.netloc, page.path) not in spec["pages"]
+            or page.fragment
+            or query.get("client_id") != [spec["client_id"]]
+            or len(query.get("redirect_uri", [])) != 1
+            or len(query.get("state", [])) != 1
+        ):
             return None
-        redirects = parse_qs(page.query, keep_blank_values=True).get("redirect_uri", [])
-        if len(redirects) != 1:
-            return None
-        back = urlsplit(redirects[0])
+        back = urlsplit(query["redirect_uri"][0])
         host, port = back.hostname, back.port
     except ValueError:
         return None
@@ -93,21 +135,21 @@ def check_url(raw, agent):
         or port is None
         or not 1024 <= port <= 65535
         or back.netloc != f"{host}:{port}"
-        or back.path != path
+        or back.path != spec["callback"]
         or back.query
         or back.fragment
+        or not VALUE.fullmatch(query["state"][0])
     ):
         return None
-    return url, host, port
+    return url, host, port, query["state"][0]
 
 
 def main():
     box, agent = sys.argv[1], sys.argv[2]
     signal.signal(signal.SIGTERM, stop)
-    path = AGENTS[agent][1]
+    spec = AGENTS[agent]
 
-    # head -c caps what the box can send back.
-    raw = in_box(
+    sudo_ok, raw = in_box(
         box,
         [
             f"{GUEST_BIN}/bash",
@@ -117,25 +159,23 @@ def main():
             URL_FILE,
             str(URL_WAIT),
         ],
-        URL_WAIT + 10,
+        URL_WAIT + 5,
+        8193,
     )
-    checked = check_url(raw.decode("ascii", "replace"), agent)
+    checked = check_url(raw.decode("ascii", "replace"), agent) if sudo_ok else None
     if checked is None:
         say("No sign-in URL to open here; use the link the box printed.")
         return 1
-    url, host, port = checked
+    url, host, port, state = checked
 
-    done = {}
-
-    def pass_on(values):
-        target = f"{path}?{urlencode(values)}"
-        # A new request with only the redirect values; the box's answer never reaches the browser.
-        out = in_box(
+    def ask_box(target):
+        """Sends one fixed GET to the agent's login in the box; returns the HTTP status class."""
+        sudo_ok, out = in_box(
             box,
             [
                 f"{GUEST_BIN}/bash",
                 "-c",
-                'exec 3<>"/dev/tcp/127.0.0.1/$1" || exit 1\n'
+                'exec 3<>"/dev/tcp/$3/$1" || exit 1\n'
                 'printf "GET %s HTTP/1.0\\r\\nHost: %s:%s\\r\\nConnection: close\\r\\n\\r\\n" "$2" "$3" "$1" >&3\n'
                 "head -c 512 <&3",
                 "_",
@@ -144,9 +184,15 @@ def main():
                 host,
             ],
             30,
+            512,
         )
-        status = re.match(rb"HTTP/1\.[01] ([0-9]{3})", out)
-        return status is not None and status.group(1)[:1] in (b"2", b"3")
+        if not sudo_ok:
+            say("sudo asked for a password again; run this again.")
+            return None
+        status = re.match(rb"HTTP/1\.[01] ([0-9])[0-9]{2}", out)
+        return status.group(1) if status else None
+
+    done = {}
 
     class Redirect(http.server.BaseHTTPRequestHandler):
         timeout = 5
@@ -155,7 +201,7 @@ def main():
             asked = urlsplit(self.path)
             if self.headers.get("Host") not in (f"localhost:{port}", f"127.0.0.1:{port}", f"[::1]:{port}"):
                 return self.answer(400, "Unexpected request.")
-            if asked.path != path:
+            if asked.path != spec["callback"]:
                 return self.answer(404, "This is not the sign-in redirect.")
             query = parse_qs(asked.query, keep_blank_values=True)
             values = {}
@@ -165,9 +211,17 @@ def main():
                     return self.answer(400, "Unexpected sign-in redirect.")
                 if given:
                     values[key] = given[0]
-            if "state" not in values or ("code" not in values and "error" not in values):
+            # Only the redirect of the sign-in opened here; anything else is ignored. The
+            # state may carry a suffix (Codex: server.rs#L372-L377).
+            if not values.get("state", "").startswith(state) or (
+                "code" not in values and "error" not in values
+            ):
                 return self.answer(400, "Unexpected sign-in redirect.")
-            done["ok"] = pass_on(values) and "error" not in values
+
+            answer = ask_box(f"{spec['callback']}?{urlencode(values)}")
+            done["ok"] = answer in (b"2", b"3") and "error" not in values
+            if done["ok"] and spec["finish"]:
+                ask_box(spec["finish"])
             if done["ok"]:
                 say(f"Sign-in passed to {box}.")
                 return self.answer(200, f"Sign-in passed to {box}. You can close this tab.")
@@ -190,7 +244,9 @@ def main():
             pass
 
     class Listener(http.server.HTTPServer):
-        allow_reuse_address = False
+        # Lets a new run take the port of a recent one (Codex always uses the same port).
+        # On Linux this still cannot take a port that something else listens on.
+        allow_reuse_address = True
 
     class Listener6(Listener):
         address_family = socket.AF_INET6
