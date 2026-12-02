@@ -17,10 +17,11 @@ import re
 import select
 import signal
 import socket
+import socketserver
 import subprocess
 import sys
 import time
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 GUEST_BIN = "/run/current-system/sw/bin"
 URL_FILE = "/tmp/clanker-login-url"
@@ -28,27 +29,54 @@ URL_FILE = "/tmp/clanker-login-url"
 URL_WAIT = 30
 REDIRECT_WAIT = 240
 
-# What each agent's sign-in looks like. Only its own sign-in page, for its own client, is
-# opened here, so a box cannot get this browser to approve some other app.
-#   Claude Code (closed source; seen in 2.1.x): client and pages in its OAuth settings,
-#   redirect_uri http://localhost:<random port>/callback.
-#   Codex: https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/login/src/auth/manager.rs#L1897
-#   and https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/login/src/server.rs#L197
-#   Codex ends its login only when its /success page is loaded (server.rs#L474, #L503-L515).
+# Each agent's sign-in request. The URL opened here is built from these values; from the
+# box it takes only the PKCE challenge, the state and the redirect port. So a box cannot get
+# this browser to approve another app, wider access, or anything else.
+#   Claude Code (closed source; as seen in 2.1.x): the subscription sign-in asks only
+#   user: scopes; the redirect is http://localhost:<random port>/callback.
+#   Codex: https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/login/src/server.rs#L580-L620
+#   (client: auth/manager.rs#L1897). Its login ends only when its /success page is
+#   loaded (server.rs#L474, #L503-L515).
 AGENTS = {
     "claude": {
         "pages": {("claude.com", "/cai/oauth/authorize"), ("claude.ai", "/oauth/authorize")},
-        "client_id": "9d1c250a-e61b-44d9-88ed-5944d1962f5e",
+        "fixed": {
+            "code": "true",
+            "client_id": "9d1c250a-e61b-44d9-88ed-5944d1962f5e",
+            "response_type": "code",
+        },
+        "scopes": {
+            "user:profile",
+            "user:inference",
+            "user:sessions:claude_code",
+            "user:mcp_servers",
+            "user:file_upload",
+            "user:plugins",
+            "user:privacy_consents:write",
+        },
+        "redirect_host": "localhost",
         "callback": "/callback",
         "finish": None,
     },
     "codex": {
         "pages": {("auth.openai.com", "/oauth/authorize")},
-        "client_id": "app_EMoamEEZ73f0CkXaXp7hrann",
+        "fixed": {
+            "response_type": "code",
+            "client_id": "app_EMoamEEZ73f0CkXaXp7hrann",
+            "scope": "openid profile email offline_access api.connectors.read api.connectors.invoke",
+            "id_token_add_organizations": "true",
+            "codex_cli_simplified_flow": "true",
+            "originator": "codex_cli_rs",
+        },
+        "scopes": None,
+        "redirect_host": "127.0.0.1",
         "callback": "/auth/callback",
         "finish": "/success",
     },
 }
+# The only parameters a sign-in URL from the box may carry.
+REQUEST_KEYS = {"redirect_uri", "scope", "code_challenge", "code_challenge_method", "state"}
+CHALLENGE = re.compile(r"[A-Za-z0-9_-]{43}")
 # The redirect values passed on to the box, and the characters they may hold.
 PASSED = ("code", "state", "error")
 VALUE = re.compile(r"[A-Za-z0-9._~+/=-]{1,2048}")
@@ -69,11 +97,13 @@ def in_box(box, args, timeout, limit):
     comes first, without waiting for the box to close it. Nothing reads this terminal.
     """
     global child
+    # timeout stops incus exec on this machine even if the box ignores the signal.
     child = subprocess.Popen(
-        ["sudo", "-n", "incus", "exec", "-T", box, "--", *args],
+        ["sudo", "-n", "timeout", "-k", "2", str(timeout + 2), "incus", "exec", "-T", box, "--", *args],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        env={**os.environ, "LC_ALL": "C"},
     )
     out = b""
     deadline = time.monotonic() + timeout
@@ -108,40 +138,56 @@ def stop(*_):
 
 
 def check_url(raw, agent):
-    """Returns (url, redirect host, port, state) when the URL is the agent's sign-in page."""
+    """Returns (URL to open, redirect host, port, state) for the agent's sign-in, or None."""
     spec = AGENTS[agent]
     url = raw.strip()
     if len(url) > 8192 or not re.fullmatch(r"[\x21-\x7e]+", url):
         return None
     try:
         page = urlsplit(url)
-        query = parse_qs(page.query, keep_blank_values=True)
-        if (
-            page.scheme != "https"
-            or (page.netloc, page.path) not in spec["pages"]
-            or page.fragment
-            or query.get("client_id") != [spec["client_id"]]
-            or len(query.get("redirect_uri", [])) != 1
-            or len(query.get("state", [])) != 1
-        ):
-            return None
+        query = parse_qs(page.query, keep_blank_values=True, strict_parsing=True)
         back = urlsplit(query["redirect_uri"][0])
         host, port = back.hostname, back.port
-    except ValueError:
+    except (ValueError, KeyError):
+        return None
+    if (
+        page.scheme != "https"
+        or (page.netloc, page.path) not in spec["pages"]
+        or page.fragment
+        or any(len(values) != 1 for values in query.values())
+        or not set(query) <= REQUEST_KEYS | set(spec["fixed"])
+        or any(query.get(key, [value]) != [value] for key, value in spec["fixed"].items())
+        or query.get("code_challenge_method") != ["S256"]
+        or not CHALLENGE.fullmatch(query.get("code_challenge", [""])[0])
+        or not VALUE.fullmatch(query.get("state", [""])[0])
+    ):
         return None
     if (
         back.scheme != "http"
-        or host not in ("localhost", "127.0.0.1")
+        or host != spec["redirect_host"]
         or port is None
         or not 1024 <= port <= 65535
         or back.netloc != f"{host}:{port}"
         or back.path != spec["callback"]
         or back.query
         or back.fragment
-        or not VALUE.fullmatch(query["state"][0])
     ):
         return None
-    return url, host, port, query["state"][0]
+    request = dict(spec["fixed"])
+    if spec["scopes"] is not None:
+        scopes = query.get("scope", [""])[0].split(" ")
+        if "user:inference" not in scopes or not set(scopes) <= spec["scopes"]:
+            return None
+        request["scope"] = " ".join(scopes)
+    state = query["state"][0]
+    request.update(
+        redirect_uri=f"http://{host}:{port}{spec['callback']}",
+        code_challenge=query["code_challenge"][0],
+        code_challenge_method="S256",
+        state=state,
+    )
+    opened = f"https://{page.netloc}{page.path}?{urlencode(request, quote_via=quote)}"
+    return opened, host, port, state
 
 
 def main():
@@ -164,7 +210,7 @@ def main():
     )
     checked = check_url(raw.decode("ascii", "replace"), agent) if sudo_ok else None
     if checked is None:
-        say("No sign-in URL to open here; use the link the box printed.")
+        say("No usable sign-in request came from the box; nothing was opened. Press Ctrl+C.")
         return 1
     url, host, port, state = checked
 
@@ -218,10 +264,10 @@ def main():
             ):
                 return self.answer(400, "Unexpected sign-in redirect.")
 
-            answer = ask_box(f"{spec['callback']}?{urlencode(values)}")
-            done["ok"] = answer in (b"2", b"3") and "error" not in values
+            # The agent redirects after a good sign-in; its error pages are plain answers.
+            done["ok"] = ask_box(f"{spec['callback']}?{urlencode(values)}") == b"3" and "error" not in values
             if done["ok"] and spec["finish"]:
-                ask_box(spec["finish"])
+                done["ok"] = ask_box(spec["finish"]) == b"2"
             if done["ok"]:
                 say(f"Sign-in passed to {box}.")
                 return self.answer(200, f"Sign-in passed to {box}. You can close this tab.")
@@ -243,7 +289,7 @@ def main():
         def log_message(self, *_):
             pass
 
-    class Listener(http.server.HTTPServer):
+    class Listener(socketserver.TCPServer):
         # Lets a new run take the port of a recent one (Codex always uses the same port).
         # On Linux this still cannot take a port that something else listens on.
         allow_reuse_address = True
@@ -259,7 +305,7 @@ def main():
         except OSError as e:
             if kind is Listener6 and e.errno in (errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT):
                 continue
-            say(f"Port {port} is in use on this machine; use the link the box printed.")
+            say(f"Port {port} is in use on this machine; nothing was opened. Press Ctrl+C.")
             return 1
 
     say(f"Opening the sign-in page in this machine's browser for {box}.")
@@ -272,7 +318,7 @@ def main():
             start_new_session=True,
         )
     except OSError:
-        say("Could not open a browser here; use the link the box printed.")
+        say("Could not open a browser here. Press Ctrl+C.")
         return 1
 
     deadline = time.monotonic() + REDIRECT_WAIT
@@ -283,7 +329,7 @@ def main():
     for listener in listeners:
         listener.server_close()
     if "ok" not in done:
-        say("No sign-in redirect came; use the link the box printed.")
+        say("No sign-in redirect came. Press Ctrl+C and run this again.")
     return 0 if done.get("ok") else 1
 
 

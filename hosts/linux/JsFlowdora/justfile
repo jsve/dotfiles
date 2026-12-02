@@ -554,4 +554,5 @@ clanker-login-try name agent="claude":
   sudo incus file push --mode 0755 --uid 0 --gid 0 "$browser" "$n/tmp/clanker-browser"
   "$python" -I "{{source_directory()}}/clanker-scripts/login-forward.py" "$n" "{{agent}}" &
   helper=$!
+  echo "== Sign in only on the page that opens in this machine's browser. Do not use links the box prints."
   sudo incus exec -t "$n" -- su -l clanker -c "BROWSER=/tmp/clanker-browser $login"
