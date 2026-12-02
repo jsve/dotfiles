@@ -509,9 +509,8 @@ clanker-t3-pair name:
   sudo incus exec "$n" -- su - clanker -c "t3 auth pairing create --base-url https://$dns/"
 
 # Experiment: signs Claude Code or Codex in on a box from this machine's browser, with no
-# code to paste. The agent hands its sign-in URL to a stand-in browser in the box, this
-# machine opens it, and a forward on this machine's localhost carries the redirect into
-# the box through `incus exec`, not the network.
+# code to paste. The agent's login in the box hands its sign-in URL to a stand-in browser;
+# login-forward.py opens it here and passes the browser's redirect into the box.
 [doc('Experiment: sign Claude Code (claude) or Codex (codex) in on a box from this machine')]
 [group('clanker')]
 [linux]
@@ -530,51 +529,25 @@ clanker-login-try name agent="claude":
     codex) login="codex login" ;;
     *) echo "Error: agent must be claude or codex" >&2; exit 1 ;;
   esac
-  socat="$(command -v socat || echo "$(nix build --no-link --print-out-paths nixpkgs#socat)/bin/socat")"
+  # The Python of this flake's pinned nixpkgs, already in the store; no other packages.
+  python="$(nix --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths \
+    --inputs-from "{{justfile_directory()}}" nixpkgs#python313)/bin/python3"
+  [ -x "$python" ] || { echo "Error: could not get Python from the flake" >&2; exit 1; }
   sudo -v
-  tmp="$(mktemp -d)"
-  url_file=/tmp/clanker-login-url
-  cat > "$tmp/browser" <<'EOF'
+  browser="$(mktemp)"
+  helper=""
+  cleanup() {
+    if [ -n "$helper" ]; then kill "$helper" 2>/dev/null || true; fi
+    sudo -n incus exec "$n" -- "$guest_bin/rm" -f /tmp/clanker-browser /tmp/clanker-login-url || true
+    rm -f "$browser"
+  }
+  trap cleanup EXIT
+  cat > "$browser" <<'EOF'
   #!/bin/sh
   printf '%s\n' "$1" > /tmp/clanker-login-url
   EOF
-  cat > "$tmp/connect" <<EOF
-  #!/bin/sh
-  exec sudo -n incus exec -T $n -- $guest_bin/bash -c "exec 3<>/dev/tcp/127.0.0.1/\$1; $guest_bin/cat <&3 & exec $guest_bin/cat >&3"
-  EOF
-  chmod +x "$tmp/connect"
-  sudo incus exec "$n" -- "$guest_bin/rm" -f "$url_file"
-  sudo incus file push --mode 0755 --uid 0 --gid 0 "$tmp/browser" "$n/tmp/clanker-browser"
-  (
-    url=""
-    for _ in $(seq 120); do
-      url="$(sudo -n incus exec "$n" -- "$guest_bin/cat" "$url_file" 2>/dev/null || true)"
-      [ -n "$url" ] && break
-      sleep 1
-    done
-    # The URL comes from the box, so only a sign-in page of the two vendors is opened here.
-    if [[ ! "$url" =~ ^https://(claude\.ai|claude\.com|platform\.claude\.com|auth\.openai\.com)/ ]]; then
-      echo "== No sign-in URL to open here; use the link the box printed." >&2
-      exit 0
-    fi
-    port="$(grep -oE 'redirect_uri=http(%3A|:)(%2F|/){2}(localhost|127\.0\.0\.1)(%3A|:)[0-9]+' <<<"$url" | grep -oE '[0-9]+$' || true)"
-    if [ -z "$port" ]; then
-      echo "== The sign-in URL does not redirect to localhost; use the link the box printed." >&2
-      exit 0
-    fi
-    "$socat" TCP-LISTEN:"$port",bind=127.0.0.1,reuseaddr,fork EXEC:"$tmp/connect $port" &
-    echo $! > "$tmp/socat.pid"
-    sleep 0.5
-    echo "== Opening the sign-in page in this machine's browser; localhost:$port goes into $n."
-    xdg-open "$url" >/dev/null 2>&1 || echo "== Could not open a browser here; use the link the box printed." >&2
-    wait
-  ) &
+  sudo incus exec "$n" -- "$guest_bin/rm" -f /tmp/clanker-login-url
+  sudo incus file push --mode 0755 --uid 0 --gid 0 "$browser" "$n/tmp/clanker-browser"
+  "$python" -I "{{source_directory()}}/clanker-scripts/login-forward.py" "$n" "{{agent}}" &
   helper=$!
-  cleanup() {
-    if [ -s "$tmp/socat.pid" ]; then kill "$(cat "$tmp/socat.pid")" 2>/dev/null || true; fi
-    kill "$helper" 2>/dev/null || true
-    sudo -n incus exec "$n" -- "$guest_bin/rm" -f /tmp/clanker-browser "$url_file" || true
-    rm -rf "$tmp"
-  }
-  trap cleanup EXIT
   sudo incus exec -t "$n" -- su -l clanker -c "BROWSER=/tmp/clanker-browser $login"
