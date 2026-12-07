@@ -25,15 +25,17 @@ from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 GUEST_BIN = "/run/current-system/sw/bin"
 URL_FILE = "/tmp/clanker-login-url"
-# Both waits together stay under sudo's default 5 minute ticket.
+# Both waits together stay under sudo's default 5 minute ticket, which each sudo call renews.
 URL_WAIT = 30
 REDIRECT_WAIT = 240
 
 # Each agent's sign-in request. The URL opened here is built from these values; from the
-# box it takes only the PKCE challenge, the state and the redirect port. So a box cannot get
-# this browser to approve another app, wider access, or anything else.
-#   Claude Code (closed source; as seen in 2.1.x): the subscription sign-in asks only
-#   user: scopes; the redirect is http://localhost:<random port>/callback.
+# box it takes only the PKCE challenge, the state, the redirect port and, for Claude, its
+# scopes within the list below. So a box cannot get this browser to approve another app,
+# wider access, or anything else.
+#   Claude Code (closed source; as seen in 2.1.x): the scopes are those its subscription
+#   sign-in asks for, and a new one is refused until it is added here; the redirect is
+#   http://localhost:<random port>/callback.
 #   Codex: https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/login/src/server.rs#L580-L620
 #   (client: auth/manager.rs#L1897). Its login ends only when its /success page is
 #   loaded (server.rs#L474, #L503-L515).
@@ -46,6 +48,8 @@ AGENTS = {
             "response_type": "code",
         },
         "scopes": {
+            "org:create_api_key",
+            "org:desktop_config",
             "user:profile",
             "user:inference",
             "user:sessions:claude_code",
@@ -56,6 +60,7 @@ AGENTS = {
         },
         "redirect_host": "localhost",
         "callback": "/callback",
+        "state_suffixes": ("",),
         "finish": None,
     },
     "codex": {
@@ -71,6 +76,8 @@ AGENTS = {
         "scopes": None,
         "redirect_host": "127.0.0.1",
         "callback": "/auth/callback",
+        # The returned state may carry one known suffix (login/src/callback_params.rs#L1).
+        "state_suffixes": ("", ".onboarding_entrypoint=life_sciences"),
         "finish": "/success",
     },
 }
@@ -85,21 +92,22 @@ child = None
 
 
 def say(text):
-    # The terminal is in raw mode while the login runs, so end lines with \r\n.
-    sys.stderr.write(f"== {text}\r\n")
+    sys.stderr.write(f"== {text}\n")
     sys.stderr.flush()
 
 
 def in_box(box, args, timeout, limit):
-    """Runs a command in the box; returns (sudo worked, at most `limit` bytes of output).
+    """Runs a command in the box; returns (sudo did not fail, at most `limit` bytes of output).
 
     The box controls the output, so reading stops at the limit or the timeout, whichever
     comes first, without waiting for the box to close it. Nothing reads this terminal.
     """
     global child
-    # timeout stops incus exec on this machine even if the box ignores the signal.
+    # timeout stops incus exec on this machine even if the box ignores the signal. In the
+    # box it runs as the agent user, with the system PATH that incus exec does not set.
     child = subprocess.Popen(
-        ["sudo", "-n", "timeout", "-k", "2", str(timeout + 2), "incus", "exec", "-T", box, "--", *args],
+        ["sudo", "-n", "timeout", "-k", "2", str(timeout + 2), "incus", "exec", "-T", box, "--",
+         f"{GUEST_BIN}/runuser", "-u", "clanker", "--", f"{GUEST_BIN}/env", f"PATH={GUEST_BIN}", *args],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -116,11 +124,13 @@ def in_box(box, args, timeout, limit):
         if not part:
             break
         out += part
-    child.terminate()
+    # sudo may not pass on a signal from its own process group, so it is killed; timeout
+    # then ends what it started in time.
     try:
-        child.wait(timeout=3)
+        child.wait(timeout=1)
     except subprocess.TimeoutExpired:
         child.kill()
+        child.wait()
     # Only what is already there: a process left in the box may hold the pipe open.
     errors = b""
     if select.select([child.stderr], [], [], 0)[0]:
@@ -128,7 +138,7 @@ def in_box(box, args, timeout, limit):
     child.stdout.close()
     child.stderr.close()
     child = None
-    return b"password is required" not in errors, out
+    return not errors.startswith(b"sudo:"), out
 
 
 def stop(*_):
@@ -191,8 +201,12 @@ def check_url(raw, agent):
 
 
 def main():
+    if len(sys.argv) != 3 or not re.fullmatch(r"[A-Za-z0-9-]+", sys.argv[1]) or sys.argv[2] not in AGENTS:
+        say("Usage: login-forward.py <box> <claude|codex>")
+        return 2
     box, agent = sys.argv[1], sys.argv[2]
     signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
     spec = AGENTS[agent]
 
     sudo_ok, raw = in_box(
@@ -229,11 +243,11 @@ def main():
                 target,
                 host,
             ],
-            30,
+            90,
             512,
         )
         if not sudo_ok:
-            say("sudo asked for a password again; run this again.")
+            say("sudo failed, or asked for a password again; run this again.")
             return None
         status = re.match(rb"HTTP/1\.[01] ([0-9])[0-9]{2}", out)
         return status.group(1) if status else None
@@ -257,9 +271,8 @@ def main():
                     return self.answer(400, "Unexpected sign-in redirect.")
                 if given:
                     values[key] = given[0]
-            # Only the redirect of the sign-in opened here; anything else is ignored. The
-            # state may carry a suffix (Codex: server.rs#L372-L377).
-            if not values.get("state", "").startswith(state) or (
+            # Only the redirect of the sign-in opened here; anything else is ignored.
+            if values.get("state") not in [state + suffix for suffix in spec["state_suffixes"]] or (
                 "code" not in values and "error" not in values
             ):
                 return self.answer(400, "Unexpected sign-in redirect.")
@@ -290,7 +303,7 @@ def main():
             pass
 
     class Listener(socketserver.TCPServer):
-        # Lets a new run take the port of a recent one (Codex always uses the same port).
+        # Lets a new run take the port of a recent one (Codex uses one of two fixed ports).
         # On Linux this still cannot take a port that something else listens on.
         allow_reuse_address = True
 

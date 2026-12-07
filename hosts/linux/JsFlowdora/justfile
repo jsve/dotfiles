@@ -395,7 +395,7 @@ clanker-tailscale-up name="":
 # "denied". Settings, Serve and sign-in all need the same write right:
 #   https://github.com/tailscale/tailscale/blob/v1.104.6/ipn/localapi/localapi.go#L1011-L1023
 #   https://github.com/tailscale/tailscale/blob/v1.104.6/ipn/localapi/serve.go#L25-L49
-[doc('Check that a box is tagged, routes HTTPS to T3, refuses Tailscale changes by the agent user and cannot reach other devices')]
+[doc('Check that a box is tagged, routes HTTPS to T3, refuses Tailscale changes by the agent user and cannot reach other devices; show its agent sign-ins')]
 [group('clanker')]
 [linux]
 clanker-check name="":
@@ -416,10 +416,11 @@ clanker-check name="":
   failed=0
   ok() { echo "  ✓ $1"; }
   bad() { echo "  ✗ $1"; failed=1; }
+  info() { echo "  - $1"; }
   for n in $names; do
     echo "== $n"
-    box() { sudo incus exec "$n" -- "$@"; }
-    agent() { sudo incus exec "$n" -- su - clanker -c "$guest_bin/$1" 2>&1 || true; }
+    box() { sudo incus exec -n "$n" -- "$@"; }
+    agent() { sudo incus exec -n "$n" -- su - clanker -c "$guest_bin/$1" 2>&1 || true; }
     prop() { box "$guest_bin/systemctl" show "$1" -p "$2" --value; }
 
     status="$(box "$guest_bin/tailscale" status --json 2>/dev/null || true)"
@@ -468,6 +469,22 @@ clanker-check name="":
     [[ " $(prop tailscaled Environment) " == *" TS_NO_LOGS_NO_SUPPORT=true "* ]] \
       && ok "Tailscale sends no logs upstream" || bad "Tailscale may send logs upstream"
 
+    # Sign-in state, from the agents' own status commands; only the method and end date.
+    #   https://code.claude.com/docs/en/cli-reference.md
+    #   https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/cli/src/login.rs#L516-L582
+    claude="$(box su - clanker -c "claude auth status" 2>/dev/null || true)"
+    if jq -e '.authMethod == "claude.ai"' <<<"$claude" > /dev/null 2>&1; then
+      ends="$(jq -r '.loginExpiresAt // "unknown"' <<<"$claude" | LC_ALL=C tr -cd '[:alnum:]:. -')"
+      info "Claude Code is signed in; the sign-in ends by $ends"
+    else
+      info "Claude Code is not signed in with a subscription"
+    fi
+    if box su - clanker -c "codex login status" 2>&1 | grep -qx "Logged in using ChatGPT"; then
+      info "Codex is signed in with ChatGPT"
+    else
+      info "Codex is not signed in with ChatGPT"
+    fi
+
     # Only devices that are online: for those, a timeout means the tailnet dropped the
     # connection, and a refusal or an answer means it got through.
     peers="$(jq -r '.Peer // {} | .[] | select(.Online == true) | .TailscaleIPs[0] // empty' <<<"$status" 2>/dev/null || true)"
@@ -506,43 +523,42 @@ clanker-t3-pair name:
     echo "Error: $n has no tailnet name. Join it first: just flowdora clanker-tailscale-up $n" >&2
     exit 1
   fi
-  sudo incus exec "$n" -- su - clanker -c "t3 auth pairing create --base-url https://$dns/"
+  sudo incus exec -n "$n" -- su - clanker -c "t3 auth pairing create --base-url https://$dns/" 2>&1 | printable
 
-# Experiment: signs Claude Code or Codex in on a box from this machine's browser, with no
-# code to paste. The agent's login in the box hands its sign-in URL to a stand-in browser;
-# login-forward.py opens it here and passes the browser's redirect into the box.
-[doc('Experiment: sign Claude Code (claude) or Codex (codex) in on a box from this machine')]
+# Signs Claude Code or Codex in on a box from this machine's browser, with no code to paste.
+# The agent's login in the box hands its sign-in URL to a stand-in browser; login-forward.py
+# opens it here and passes the browser's redirect into the box.
+[doc('Sign Claude Code (claude) or Codex (codex) in on a box from this machine')]
 [group('clanker')]
 [linux]
-clanker-login-try name agent="claude":
+clanker-service-login name service:
   #!/usr/bin/env bash
   set -euo pipefail
   guest_bin=/run/current-system/sw/bin
-  source "{{source_directory()}}/clanker-scripts/functions.sh"
-  n="$(select_boxes "{{name}}" running)"
-  if [ -z "$n" ]; then
-    echo "Error: {{name}} does not run. Start it first." >&2
-    exit 1
-  fi
-  case "{{agent}}" in
+  service={{quote(service)}}
+  case "$service" in
     claude) login="claude auth login" ;;
     codex) login="codex login" ;;
-    *) echo "Error: agent must be claude or codex" >&2; exit 1 ;;
+    *) echo "Error: the service must be claude or codex." >&2; exit 1 ;;
   esac
   # Python from this flake's pinned nixpkgs, standard library only.
   python="$(nix --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths \
     --inputs-from "{{justfile_directory()}}" nixpkgs#python313)/bin/python3"
   [ -x "$python" ] || { echo "Error: could not get Python from the flake" >&2; exit 1; }
+  source "{{source_directory()}}/clanker-scripts/functions.sh"
   sudo -v
+  n="$(running_box {{quote(name)}})"
   browser="$(mktemp)"
   helper=""
+  feeder=""
   cleanup() {
+    [ -z "$feeder" ] || kill "$feeder" 2>/dev/null || true
     if [ -n "$helper" ]; then
       # A moment for the listener to answer the browser before it stops.
       for _ in 1 2 3; do kill -0 "$helper" 2>/dev/null || break; sleep 1; done
       kill "$helper" 2>/dev/null || true
     fi
-    sudo -n incus exec "$n" -- "$guest_bin/rm" -f /tmp/clanker-browser /tmp/clanker-login-url || true
+    timeout 20 sudo -n incus exec "$n" -- "$guest_bin/rm" -f /run/clanker-browser /tmp/clanker-login-url || true
     rm -f "$browser"
   }
   trap cleanup EXIT
@@ -551,8 +567,65 @@ clanker-login-try name agent="claude":
   printf '%s\n' "$1" > /tmp/clanker-login-url
   EOF
   sudo incus exec "$n" -- "$guest_bin/rm" -f /tmp/clanker-login-url
-  sudo incus file push --mode 0755 --uid 0 --gid 0 "$browser" "$n/tmp/clanker-browser"
-  "$python" -I "{{source_directory()}}/clanker-scripts/login-forward.py" "$n" "{{agent}}" &
+  sudo incus file push --mode 0755 --uid 0 --gid 0 "$browser" "$n/run/clanker-browser"
+  "$python" -I "{{source_directory()}}/clanker-scripts/login-forward.py" "$n" "$service" &
   helper=$!
+  # The box never gets this terminal, as it could fake a prompt here and read what is typed.
+  # A pipe that stays open keeps the login waiting, and only printable text comes back.
+  exec 3< <(exec sleep 900)
+  feeder=$!
   echo "== Sign in only on the page that opens in this machine's browser. Do not use links the box prints."
-  sudo incus exec -t "$n" -- su -l clanker -c "BROWSER=/tmp/clanker-browser $login"
+  echo "== Press Ctrl+C to stop."
+  sudo -n incus exec -t "$n" -- su -l clanker -c "BROWSER=/run/clanker-browser $login" <&3 \
+    | printable
+  echo "== The login in $n has ended."
+
+# Signs a box out of services. T3 has no "revoke all", so each client session and pairing
+# link is revoked by its id:
+#   https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/apps/server/src/cli/auth.ts#L136-L185
+#   https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/apps/server/src/cli/auth.ts#L328-L378
+[doc('Sign a box out of services, given as a comma-separated list of claude, codex, t3 and tailscale')]
+[group('clanker')]
+[linux]
+clanker-service-logout name services:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  guest_bin=/run/current-system/sw/bin
+  IFS=, read -ra list <<<{{quote(services)}}
+  [ "${#list[@]}" -gt 0 ] || { echo "Error: give one or more of claude, codex, t3 and tailscale." >&2; exit 1; }
+  for s in "${list[@]}"; do
+    case "$s" in
+      claude|codex|t3|tailscale) ;;
+      *) echo "Error: unknown service '$s'. Use claude, codex, t3 or tailscale." >&2; exit 1 ;;
+    esac
+  done
+  source "{{source_directory()}}/clanker-scripts/functions.sh"
+  sudo -v
+  n="$(running_box {{quote(name)}})"
+  as_clanker() { sudo incus exec -n "$n" -- su -l clanker -c "$1"; }
+  # Shows what a command in the box prints, as plain text only.
+  shown() { "$@" 2>&1 | printable; }
+  # Revokes each id that `t3 auth <kind> list --json` prints in the given field.
+  t3_revoke() {
+    local json ids id
+    json="$(as_clanker "t3 auth $1 list --json" 2>/dev/null)" || { echo "Error: could not list T3 $1s." >&2; return 1; }
+    ids="$(jq -r --arg f "$2" 'if type == "array" then .[][$f] else error("not a list") end' <<<"$json")" || return 1
+    mapfile -t ids <<<"$ids"
+    for id in "${ids[@]}"; do
+      [ -n "$id" ] || continue
+      [[ "$id" =~ ^[A-Za-z0-9_][A-Za-z0-9_.:-]*$ ]] || { echo "Error: T3 listed an unexpected $1 id." >&2; return 1; }
+      shown as_clanker "t3 auth $1 revoke $id" || return 1
+    done
+  }
+  failed=0
+  for s in "${list[@]}"; do
+    echo "== $n: signing out of $s"
+    case "$s" in
+      claude) shown as_clanker "claude auth logout" || failed=1 ;;
+      codex) shown as_clanker "codex logout" || failed=1 ;;
+      t3) { t3_revoke session sessionId && t3_revoke pairing id; } || failed=1 ;;
+      tailscale) shown sudo incus exec -n "$n" -- "$guest_bin/tailscale" logout || failed=1 ;;
+    esac
+  done
+  [ "$failed" = 0 ] || echo "Error: not every sign-out completed; see above." >&2
+  exit "$failed"

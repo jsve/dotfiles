@@ -61,3 +61,22 @@ box_resources() {
   clanker_eval "c: let r = c.\"$1\".config.clanker.resources;
     in \"\${toString r.cpus} \${toString r.memoryGiB} \${toString r.diskGiB}\""
 }
+
+# Prints the given box if it runs, and fails otherwise.
+running_box() {
+  local n
+  if [[ ! "${1:-}" =~ ^[A-Za-z0-9-]+$ ]]; then
+    echo "Error: give the name of a box (letters, digits and '-')." >&2
+    return 1
+  fi
+  n="$(select_boxes "$1" running)" || return 1
+  if [ -z "$n" ]; then
+    echo "Error: $1 does not run. Start it first." >&2
+    return 1
+  fi
+  echo "$n"
+}
+
+# Passes on only printable ASCII, tabs and newlines, so that what a box prints cannot
+# control this terminal.
+printable() { LC_ALL=C tr -cd '\11\12\40-\176'; }
