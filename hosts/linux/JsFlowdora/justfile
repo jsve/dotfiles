@@ -419,6 +419,7 @@ clanker-check name="":
   info() { echo "  - $1"; }
   for n in $names; do
     echo "== $n"
+    # No keystrokes for the box; it could fake prompts.
     box() { sudo incus exec -n "$n" -- "$@"; }
     agent() { sudo incus exec -n "$n" -- su - clanker -c "$guest_bin/$1" 2>&1 || true; }
     prop() { box "$guest_bin/systemctl" show "$1" -p "$2" --value; }
@@ -523,6 +524,7 @@ clanker-t3-pair name:
     echo "Error: $n has no tailnet name. Join it first: just flowdora clanker-tailscale-up $n" >&2
     exit 1
   fi
+  # No keystrokes or screen control for the box; it could fake prompts.
   sudo incus exec -n "$n" -- su - clanker -c "t3 auth pairing create --base-url https://$dns/" 2>&1 | printable
 
 # Signs Claude Code or Codex in on a box from this machine's browser, with no code to paste.
@@ -570,8 +572,7 @@ clanker-service-login name service:
   sudo incus file push --mode 0755 --uid 0 --gid 0 "$browser" "$n/run/clanker-browser"
   "$python" -I "{{source_directory()}}/clanker-scripts/login-forward.py" "$n" "$service" &
   helper=$!
-  # The box never gets this terminal, as it could fake a prompt here and read what is typed.
-  # A pipe that stays open keeps the login waiting, and only printable text comes back.
+  # No keystrokes or screen control for the box; it could fake prompts.
   exec 3< <(exec sleep 900)
   feeder=$!
   echo "== Sign in only on the page that opens in this machine's browser. Do not use links the box prints."
@@ -603,7 +604,7 @@ clanker-service-logout name services:
   sudo -v
   n="$(running_box {{quote(name)}})"
   as_clanker() { sudo incus exec -n "$n" -- su -l clanker -c "$1"; }
-  # Shows what a command in the box prints, as plain text only.
+  # No keystrokes or screen control for the box; it could fake prompts.
   shown() { "$@" 2>&1 | printable; }
   # Revokes each id that `t3 auth <kind> list --json` prints in the given field.
   t3_revoke() {

@@ -77,6 +77,5 @@ running_box() {
   echo "$n"
 }
 
-# Passes on only printable ASCII, tabs and newlines, so that what a box prints cannot
-# control this terminal.
+# Plain text only, so box output cannot control this terminal.
 printable() { LC_ALL=C tr -cd '\11\12\40-\176'; }
