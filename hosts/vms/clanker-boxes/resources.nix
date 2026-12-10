@@ -1,6 +1,6 @@
 # How much of JsFlowdora a box may use. These options change nothing inside the guest:
-# the host reads them with `nix eval` and hands them to Incus when it launches or
-# updates the box (`just flowdora clanker-launch`, `clanker-update`). The defaults are
+# the host reads them with `nix eval` and hands them to Incus when it creates or
+# updates the box (`just flowdora clanker-create`, `clanker-update`). The defaults are
 # what every box gets; a file in boxes/ overrides any of them for its own box, e.g.
 #   clanker.resources.memoryGiB = 16;
 { lib, ... }:

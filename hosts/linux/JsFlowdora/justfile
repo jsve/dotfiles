@@ -142,6 +142,8 @@ clanker-host-setup: && clanker-publish
   set -euo pipefail
   sudo dnf install -y incus
   sudo systemctl enable --now incus.socket
+  # Boxes that ran at shutdown start again at boot, and stop cleanly with the host.
+  sudo systemctl enable --now incus-startup.service
   # The folder shared read-only into every box; the profile in the preseed refers to it.
   sudo mkdir -p /var/lib/clanker-boxes/share
   boxes="{{justfile_directory()}}/hosts/vms/clanker-boxes"
@@ -202,12 +204,12 @@ clanker-image config="clanker-boxes-base":
     exit 0
   fi
   sudo incus image import --alias "{{config}}" --reuse "$meta"/tarball/*.tar.xz "$image"/*.qcow2
-  echo "✓ Imported image '{{config}}'. Launch with: just flowdora clanker-launch <name>"
+  echo "✓ Imported image '{{config}}'. Create a box with: just flowdora clanker-create <name>"
 
 [doc('Create and start a VM from an imported image, with the CPUs, memory and disk its configuration declares')]
 [group('clanker')]
 [linux]
-clanker-launch name image="clanker-boxes-base":
+clanker-create name image="clanker-boxes-base":
   #!/usr/bin/env bash
   set -euo pipefail
   # A new box switches to the published copy within a minute of booting, whatever the
@@ -231,6 +233,55 @@ clanker-launch name image="clanker-boxes-base":
     --config limits.cpu="$cpus" --config limits.memory="${memory}GiB" --device root,size="${disk}GiB"
   echo "✓ {{name}} runs with $cpus CPUs, ${memory}GiB memory and a ${disk}GiB disk."
   echo "Shell as the agent user: sudo incus exec {{name}} -- su - clanker"
+
+[doc('Start one box, or every declared box')]
+[group('clanker')]
+[linux]
+clanker-start name="":
+  #!/usr/bin/env bash
+  set -euo pipefail
+  source "{{source_directory()}}/clanker-scripts/functions.sh"
+  sudo -v
+  names="$(select_boxes {{quote(name)}})"
+  running="$(select_boxes {{quote(name)}} running 2>/dev/null)" \
+    || { echo "Error: could not read which boxes run." >&2; exit 1; }
+  running=" $(tr '\n' ' ' <<<"$running") "
+  failed=0
+  for n in $names; do
+    if [[ "$running" == *" $n "* ]]; then
+      echo "$n already runs."
+    elif sudo incus start "$n"; then
+      echo "✓ $n started."
+    else
+      failed=1
+    fi
+  done
+  exit "$failed"
+
+# A box may ignore the request to shut down, so it is forced off after a minute.
+[doc('Stop one box, or every declared box')]
+[group('clanker')]
+[linux]
+clanker-stop name="":
+  #!/usr/bin/env bash
+  set -euo pipefail
+  source "{{source_directory()}}/clanker-scripts/functions.sh"
+  sudo -v
+  names="$(select_boxes {{quote(name)}} running)"
+  if [ -z "$names" ]; then
+    if [ -n {{quote(name)}} ]; then echo {{quote(name)}}" does not run."; else echo "No box runs."; fi
+  fi
+  failed=0
+  for n in $names; do
+    if sudo incus stop --timeout 60 "$n"; then
+      echo "✓ $n stopped."
+    elif sudo incus stop --force "$n"; then
+      echo "✓ $n did not shut down in time and was forced off."
+    else
+      failed=1
+    fi
+  done
+  exit "$failed"
 
 # Boxes never read this checkout or GitHub. They rebuild themselves from a root-owned
 # copy under /var/lib/clanker-boxes/share, which Incus mounts into them read-only, and
@@ -338,7 +389,7 @@ clanker-resources name="": clanker-publish
 [doc('Join one box, or every running declared box, to the tailnet by QR code, and route HTTPS to its T3 server')]
 [group('clanker')]
 [linux]
-clanker-tailscale-up name="":
+clanker-tailscale-join name="":
   #!/usr/bin/env bash
   set -euo pipefail
   trap 'echo; echo "Interrupted." >&2; exit 130' INT
@@ -521,7 +572,7 @@ clanker-t3-pair name:
   dns="$(sudo incus exec "$n" -- "$guest_bin/tailscale" status --json \
     | sudo incus exec "$n" -- "$guest_bin/jq" -r '.Self.DNSName | rtrimstr(".")')"
   if [[ ! "$dns" =~ ^[A-Za-z0-9.-]+$ ]]; then
-    echo "Error: $n has no tailnet name. Join it first: just flowdora clanker-tailscale-up $n" >&2
+    echo "Error: $n has no tailnet name. Join it first: just flowdora clanker-tailscale-join $n" >&2
     exit 1
   fi
   # No keystrokes or screen control for the box; it could fake prompts.

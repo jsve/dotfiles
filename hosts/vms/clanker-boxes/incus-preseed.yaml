@@ -31,7 +31,7 @@ profiles:
     description: Sandboxed coding-agent VM
     config:
       # Each box gets its own CPUs, memory and disk from its configuration
-      # (hosts/vms/clanker-boxes/resources.nix) through clanker-launch and
+      # (hosts/vms/clanker-boxes/resources.nix) through clanker-create and
       # clanker-resources. These equal the defaults there and only apply to a VM
       # created some other way; without them Incus gives 1 CPU, 1GiB and 10GiB.
       limits.cpu: "4"

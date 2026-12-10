@@ -4,8 +4,9 @@ Sandboxed coding-agent VMs on JsFlowdora.
 
 - NixOS guests built from `base.nix` and run as Incus VMs
 - A guest can reach the public internet and nothing on the host, LAN or other guests; this is enforced twice, by an Incus network ACL and by firewalld
-- Managed with `just flowdora clanker-host-setup`, `clanker-image`, `clanker-launch <name>`, `clanker-publish`, `clanker-update [name]`, `clanker-resources [name]` and `clanker-check [name]`
-- `clanker-tailscale-up [name]` joins boxes to the tailnet as tagged devices and routes HTTPS to their T3 server; `clanker-t3-pair <name>` prints a link that pairs the T3 app with a box
+- Managed with `just flowdora clanker-host-setup`, `clanker-image`, `clanker-create <name>`, `clanker-start [name]`, `clanker-stop [name]`, `clanker-publish`, `clanker-update [name]`, `clanker-resources [name]` and `clanker-check [name]`
+- `clanker-tailscale-join [name]` joins boxes to the tailnet as tagged devices and routes HTTPS to their T3 server; `clanker-t3-pair <name>` prints a link that pairs the T3 app with a box
+- Boxes that run when JsFlowdora shuts down start again when it boots
 - `clanker-service-login <name> <claude|codex>` signs an agent in on a box from JsFlowdora's browser; `clanker-service-logout <name> <services>` signs a box out of a comma-separated list of `claude`, `codex`, `t3` and `tailscale`
 - Each box has its own agent sign-ins; never copy them between boxes
 - `clanker-service-logout` runs in the box, so it only helps on a box you trust. For a box that may be compromised, sign out all devices in the Claude and ChatGPT account settings, and remove the box in the Tailscale admin console

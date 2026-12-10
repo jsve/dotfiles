@@ -25,6 +25,10 @@ declared_boxes() {
 # instance that is not a VM with the clanker-box profile.
 select_boxes() {
   local want="${1:-}" running="${2:-}" declared instances n kind status
+  if [[ -n "$want" && ! "$want" =~ ^[A-Za-z0-9-]+$ ]]; then
+    echo "Error: '$want' is not a valid box name (letters, digits and '-')." >&2
+    return 1
+  fi
   declared="$(declared_boxes)" || return 1
   if [ -n "$want" ]; then
     if [[ " $declared " != *" $want "* ]]; then
@@ -40,7 +44,7 @@ select_boxes() {
   for n in $declared; do
     read -r _ kind status <<<"$(awk -F'\t' -v n="$n" '$1 == n' <<<"$instances")"
     if [ -z "$kind" ]; then
-      echo "$n is not created; skipped. Create it with: just flowdora clanker-launch $n" >&2
+      echo "$n is not created; skipped. Create it with: just flowdora clanker-create $n" >&2
       [ -z "$want" ] || return 1
     elif [ "$kind" != clanker ]; then
       echo "Error: the Incus instance $n is not a VM with the clanker-box profile. Rename the box file or the instance." >&2
