@@ -38,6 +38,8 @@ profiles:
       limits.memory: 8GiB
       # The NixOS image is not signed for secure boot.
       security.secureboot: "false"
+      # Boxes start only when told to, not when JsFlowdora boots.
+      boot.autostart: "false"
     devices:
       root:
         type: disk

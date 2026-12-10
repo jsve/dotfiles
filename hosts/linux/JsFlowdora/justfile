@@ -142,7 +142,7 @@ clanker-host-setup: && clanker-publish
   set -euo pipefail
   sudo dnf install -y incus
   sudo systemctl enable --now incus.socket
-  # Boxes that ran at shutdown start again at boot, and stop cleanly with the host.
+  # Shuts the boxes down cleanly with the host.
   sudo systemctl enable --now incus-startup.service
   # The folder shared read-only into every box; the profile in the preseed refers to it.
   sudo mkdir -p /var/lib/clanker-boxes/share
@@ -234,7 +234,10 @@ clanker-create name image="clanker-boxes-base":
   echo "✓ {{name}} runs with $cpus CPUs, ${memory}GiB memory and a ${disk}GiB disk."
   echo "Shell as the agent user: sudo incus exec {{name}} -- su - clanker"
 
-[doc('Start one box, or every declared box')]
+# Without a name: the boxes that ran when JsFlowdora shut down. Incus keeps that state
+# on a host shutdown, and records a box as stopped when it is stopped otherwise:
+#   https://github.com/lxc/incus/blob/v7.0.0/cmd/incusd/instances.go#L535-L538
+[doc('Start one box, or the boxes that ran when JsFlowdora shut down')]
 [group('clanker')]
 [linux]
 clanker-start name="":
@@ -247,15 +250,26 @@ clanker-start name="":
     || { echo "Error: could not read which boxes run." >&2; exit 1; }
   running=" $(tr '\n' ' ' <<<"$running") "
   failed=0
+  started=0
   for n in $names; do
     if [[ "$running" == *" $n "* ]]; then
       echo "$n already runs."
-    elif sudo incus start "$n"; then
+      continue
+    fi
+    if [ -z {{quote(name)}} ] \
+      && [ "$(sudo incus config get "$n" volatile.last_state.power)" != RUNNING ]; then
+      continue
+    fi
+    if sudo incus start "$n"; then
       echo "✓ $n started."
+      started=1
     else
       failed=1
     fi
   done
+  if [ -z {{quote(name)}} ] && [ "$started" = 0 ] && [ "$failed" = 0 ]; then
+    echo "Nothing to start: no stopped box ran when JsFlowdora shut down. Start one by name: just flowdora clanker-start <name>"
+  fi
   exit "$failed"
 
 # A box may ignore the request to shut down, so it is forced off after a minute.
