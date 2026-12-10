@@ -57,7 +57,11 @@ AGENTS = {
             "user:file_upload",
             "user:plugins",
             "user:privacy_consents:write",
+            "user:projects:read",
+            "user:projects:write",
         },
+        # A Claude Code sign-in asks for these; an inference-only (long-lived token) one does not.
+        "needs": {"user:inference", "user:profile", "user:sessions:claude_code"},
         "redirect_host": "localhost",
         "callback": "/callback",
         "state_suffixes": ("",),
@@ -87,6 +91,8 @@ CHALLENGE = re.compile(r"[A-Za-z0-9_-]{43}")
 # The redirect values passed on to the box, and the characters they may hold.
 PASSED = ("code", "state", "error")
 VALUE = re.compile(r"[A-Za-z0-9._~+/=-]{1,2048}")
+# Names that may be shown when a request is refused.
+NAME = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 
 child = None
 
@@ -147,31 +153,41 @@ def stop(*_):
     sys.exit(1)
 
 
+class Refused(Exception):
+    """A sign-in request that is not opened; the text names the check, never box data."""
+
+
 def check_url(raw, agent):
-    """Returns (URL to open, redirect host, port, state) for the agent's sign-in, or None."""
+    """Returns (URL to open, redirect host, port, state) for the agent's sign-in."""
     spec = AGENTS[agent]
     url = raw.strip()
+    if not url:
+        raise Refused("the box gave no sign-in URL")
     if len(url) > 8192 or not re.fullmatch(r"[\x21-\x7e]+", url):
-        return None
+        raise Refused("the URL is too long or not printable ASCII")
     try:
         page = urlsplit(url)
         query = parse_qs(page.query, keep_blank_values=True, strict_parsing=True)
         back = urlsplit(query["redirect_uri"][0])
         host, port = back.hostname, back.port
     except (ValueError, KeyError):
-        return None
+        raise Refused("the URL or its redirect_uri does not parse") from None
+    if page.scheme != "https" or (page.netloc, page.path) not in spec["pages"] or page.fragment:
+        raise Refused("the sign-in page is not a known one")
+    if any(len(values) != 1 for values in query.values()):
+        raise Refused("a parameter is repeated")
+    extra = set(query) - REQUEST_KEYS - set(spec["fixed"])
+    if extra:
+        raise Refused("unknown parameters: " + " ".join(sorted(k for k in extra if NAME.fullmatch(k))))
+    for key, value in spec["fixed"].items():
+        if query.get(key, [value]) != [value]:
+            raise Refused(f"{key} is not the expected value")
     if (
-        page.scheme != "https"
-        or (page.netloc, page.path) not in spec["pages"]
-        or page.fragment
-        or any(len(values) != 1 for values in query.values())
-        or not set(query) <= REQUEST_KEYS | set(spec["fixed"])
-        or any(query.get(key, [value]) != [value] for key, value in spec["fixed"].items())
-        or query.get("code_challenge_method") != ["S256"]
+        query.get("code_challenge_method") != ["S256"]
         or not CHALLENGE.fullmatch(query.get("code_challenge", [""])[0])
         or not VALUE.fullmatch(query.get("state", [""])[0])
     ):
-        return None
+        raise Refused("the PKCE challenge or state is not as expected")
     if (
         back.scheme != "http"
         or host != spec["redirect_host"]
@@ -182,12 +198,17 @@ def check_url(raw, agent):
         or back.query
         or back.fragment
     ):
-        return None
+        raise Refused("the redirect is not the agent's own local one")
     request = dict(spec["fixed"])
     if spec["scopes"] is not None:
+        if not query.get("scope", [""])[0]:
+            raise Refused("no scopes")
         scopes = query.get("scope", [""])[0].split(" ")
-        if "user:inference" not in scopes or not set(scopes) <= spec["scopes"]:
-            return None
+        unknown = set(scopes) - spec["scopes"]
+        if unknown:
+            raise Refused("unknown scopes: " + " ".join(sorted(x for x in unknown if NAME.fullmatch(x))))
+        if not spec["needs"] <= set(scopes):
+            raise Refused("the scopes are not those of a normal sign-in")
         request["scope"] = " ".join(scopes)
     state = query["state"][0]
     request.update(
@@ -222,11 +243,13 @@ def main():
         URL_WAIT + 5,
         8193,
     )
-    checked = check_url(raw.decode("ascii", "replace"), agent) if sudo_ok else None
-    if checked is None:
-        say("No usable sign-in request came from the box; nothing was opened. Press Ctrl+C.")
+    try:
+        if not sudo_ok:
+            raise Refused("sudo failed")
+        url, host, port, state = check_url(raw.decode("ascii", "replace"), agent)
+    except Refused as why:
+        say(f"Sign-in request refused ({why}); nothing was opened. Press Ctrl+C.")
         return 1
-    url, host, port, state = checked
 
     def ask_box(target):
         """Sends one fixed GET to the agent's login in the box; returns the HTTP status class."""

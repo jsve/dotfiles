@@ -83,3 +83,6 @@ running_box() {
 
 # Plain text only, so box output cannot control this terminal.
 printable() { LC_ALL=C tr -cd '\11\12\40-\176'; }
+
+# Text with Unicode kept but control characters removed, for output that needs Unicode.
+no_controls() { LC_ALL=C sed -u $'s/[\x01-\x08\x0b-\x1f\x7f]//g; s/\xc2[\x80-\x9f]//g'; }

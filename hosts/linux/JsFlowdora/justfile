@@ -347,9 +347,9 @@ clanker-update name="": clanker-publish (clanker-resources name)
   for n in $names; do
     echo "== $n: applying the published configuration (a few minutes if something changed)"
     # The box's own clock, so that only this run's log lines are shown afterwards.
-    since="$(sudo incus exec "$n" -- "$guest_bin/date" +%s)"
-    sudo incus exec "$n" -- "$guest_bin/systemctl" start clanker-apply || failed="$failed $n"
-    sudo incus exec "$n" -- "$guest_bin/journalctl" --unit clanker-apply --since "@$since" --lines 8 --no-pager --output cat || true
+    since="$(sudo incus exec -n "$n" -- "$guest_bin/date" +%s)"
+    sudo incus exec -n "$n" -- "$guest_bin/systemctl" start clanker-apply 2>&1 | printable || failed="$failed $n"
+    sudo incus exec -n "$n" -- "$guest_bin/journalctl" --unit clanker-apply --since "@$since" --lines 8 --no-pager --output cat 2>&1 | printable || true
   done
   if [ -n "$failed" ]; then
     echo "Error: update failed on:$failed. Those boxes still run their previous system." >&2
@@ -410,13 +410,13 @@ clanker-tailscale-join name="":
   guest_bin=/run/current-system/sw/bin
   t3_port=3773 # t3Port in hosts/vms/clanker-boxes/base.nix
   sudo -v
-  status_json() { sudo incus exec "$1" -- "$guest_bin/tailscale" status --json 2>/dev/null || true; }
+  status_json() { sudo incus exec -n "$1" -- "$guest_bin/tailscale" status --json 2>/dev/null || true; }
   joined() { local s; s="$(status_json "$1")"; grep -q '"BackendState": *"Running"' <<<"$s"; }
   # Fails unless the status shows the box running with its network map, the only state in
   # which a missing tag means the box has none.
   tags() {
     local s
-    s="$(sudo incus exec "$1" -- "$guest_bin/tailscale" status --json)" || return 1
+    s="$(sudo incus exec -n "$1" -- "$guest_bin/tailscale" status --json 2>/dev/null)" || return 1
     jq -er 'if .BackendState == "Running" and .Self.InNetworkMap == true
       then (.Self.Tags // []) | join(" ") else error("not on the tailnet") end' <<<"$s" 2>/dev/null
   }
@@ -433,8 +433,9 @@ clanker-tailscale-join name="":
     else
       echo "== $n: this sign-in should give the box the name '$n' and the tag tag:clanker."
       echo "   The QR page does not show these. Check both on the Machines page of the Tailscale console."
-      sudo incus exec "$n" -- "$guest_bin/tailscale" up --qr \
-        --advertise-tags=tag:clanker --hostname="$n" --accept-dns=false
+      # The QR code needs Unicode, so only control characters are removed.
+      sudo incus exec -n "$n" -- "$guest_bin/tailscale" up --qr \
+        --advertise-tags=tag:clanker --hostname="$n" --accept-dns=false 2>&1 | no_controls
     fi
     if ! t="$(tags "$n")"; then
       echo "Error: could not check the tag of $n: it is not on the tailnet yet, or its status" >&2
@@ -443,7 +444,7 @@ clanker-tailscale-join name="":
       exit 1
     fi
     if [[ " $t " != *" tag:clanker "* ]]; then
-      if sudo incus exec "$n" -- "$guest_bin/tailscale" logout; then
+      if sudo incus exec -n "$n" -- "$guest_bin/tailscale" logout 2>&1 | printable; then
         echo "Error: $n does not have the tag tag:clanker. It was signed out of the tailnet." >&2
       else
         echo "Error: $n does not have the tag tag:clanker, and signing it out failed." >&2
@@ -451,7 +452,7 @@ clanker-tailscale-join name="":
       echo "Remove '$n' on the Machines page of the Tailscale console if it is listed there." >&2
       exit 1
     fi
-    sudo incus exec "$n" -- "$guest_bin/tailscale" serve --bg --https=443 "http://127.0.0.1:$t3_port"
+    sudo incus exec -n "$n" -- "$guest_bin/tailscale" serve --bg --https=443 "http://127.0.0.1:$t3_port" 2>&1 | printable
     echo "✓ $n is on the tailnet with the tag tag:clanker, with HTTPS routed to its T3 server."
   done
 
@@ -484,8 +485,8 @@ clanker-check name="":
   info() { echo "  - $1"; }
   for n in $names; do
     echo "== $n"
-    # No keystrokes for the box; it could fake prompts.
-    box() { sudo incus exec -n "$n" -- "$@"; }
+    # No keystrokes or screen control for the box; it could fake prompts.
+    box() { sudo incus exec -n "$n" -- "$@" 2>/dev/null; }
     agent() { sudo incus exec -n "$n" -- su - clanker -c "$guest_bin/$1" 2>&1 || true; }
     prop() { box "$guest_bin/systemctl" show "$1" -p "$2" --value; }
 
@@ -495,7 +496,7 @@ clanker-check name="":
     else
       bad "not on the tailnet with tag:clanker"
     fi
-    dns="$(jq -r '.Self.DNSName // "" | split(".")[0]' <<<"$status" 2>/dev/null || true)"
+    dns="$(jq -r '.Self.DNSName // "" | split(".")[0]' <<<"$status" 2>/dev/null | printable || true)"
     [ "$dns" = "$n" ] && ok "tailnet name matches the Incus name" || bad "tailnet name is '$dns', not '$n'"
     serve="$(box "$guest_bin/tailscale" serve status --json 2>/dev/null || true)"
     if jq -e --arg p "http://127.0.0.1:$t3_port" '[.Web[]?.Handlers[]?.Proxy] | index($p) != null' <<<"$serve" > /dev/null 2>&1; then
@@ -545,7 +546,8 @@ clanker-check name="":
     else
       info "Claude Code is not signed in with a subscription"
     fi
-    if box su - clanker -c "codex login status" 2>&1 | grep -qx "Logged in using ChatGPT"; then
+    codex="$(sudo incus exec -n "$n" -- su - clanker -c "codex login status" 2>&1 || true)"
+    if grep -qx "Logged in using ChatGPT" <<<"$codex"; then
       info "Codex is signed in with ChatGPT"
     else
       info "Codex is not signed in with ChatGPT"
@@ -556,6 +558,7 @@ clanker-check name="":
     peers="$(jq -r '.Peer // {} | .[] | select(.Online == true) | .TailscaleIPs[0] // empty' <<<"$status" 2>/dev/null || true)"
     [ -n "$peers" ] || bad "outbound access not tried: no other device on the tailnet is online. Bring one online and run this again"
     for ip in $peers; do
+      [[ "$ip" =~ ^[0-9A-Fa-f.:]+$ ]] || { bad "unexpected peer address from the box"; continue; }
       for port in 22 443; do
         if box "$guest_bin/timeout" 4 "$guest_bin/bash" -c "</dev/tcp/$ip/$port" 2>/dev/null; then rc=0; else rc=$?; fi
         [ "$rc" = 124 ] && ok "cannot reach $ip:$port" || bad "reached $ip:$port"
@@ -583,8 +586,8 @@ clanker-t3-pair name:
     echo "Error: {{name}} does not run. Start it first." >&2
     exit 1
   fi
-  dns="$(sudo incus exec "$n" -- "$guest_bin/tailscale" status --json \
-    | sudo incus exec "$n" -- "$guest_bin/jq" -r '.Self.DNSName | rtrimstr(".")')"
+  dns="$(sudo incus exec -n "$n" -- "$guest_bin/tailscale" status --json 2>/dev/null \
+    | jq -r '.Self.DNSName | rtrimstr(".")' 2>/dev/null || true)"
   if [[ ! "$dns" =~ ^[A-Za-z0-9.-]+$ ]]; then
     echo "Error: $n has no tailnet name. Join it first: just flowdora clanker-tailscale-join $n" >&2
     exit 1
@@ -625,7 +628,8 @@ clanker-service-login name service:
       for _ in 1 2 3; do kill -0 "$helper" 2>/dev/null || break; sleep 1; done
       kill "$helper" 2>/dev/null || true
     fi
-    timeout 20 sudo -n incus exec "$n" -- "$guest_bin/rm" -f /run/clanker-browser /tmp/clanker-login-url || true
+    timeout 20 sudo -n incus exec -n -T "$n" -- "$guest_bin/rm" -f /run/clanker-browser /tmp/clanker-login-url \
+      > /dev/null 2>&1 || true
     rm -f "$browser"
   }
   trap cleanup EXIT
@@ -633,7 +637,8 @@ clanker-service-login name service:
   #!/bin/sh
   printf '%s\n' "$1" > /tmp/clanker-login-url
   EOF
-  sudo incus exec "$n" -- "$guest_bin/rm" -f /tmp/clanker-login-url
+  sudo incus exec -n -T "$n" -- "$guest_bin/rm" -f /tmp/clanker-login-url > /dev/null 2>&1 \
+    || { echo "Error: could not prepare $n for the sign-in." >&2; exit 1; }
   sudo incus file push --mode 0755 --uid 0 --gid 0 "$browser" "$n/run/clanker-browser"
   "$python" -I "{{source_directory()}}/clanker-scripts/login-forward.py" "$n" "$service" &
   helper=$!
