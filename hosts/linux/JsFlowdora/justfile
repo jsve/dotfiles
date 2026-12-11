@@ -638,6 +638,7 @@ clanker-service-login name service:
   printf '%s\n' "$code" >&3 2>/dev/null || true
   exec 3>&-
   wait "$login"
+  echo "== T3 in $n sees this sign-in only after a restart of the box, which ends its open sessions."
 
 # Signs a box out of services. T3 has no "revoke all", so each client session and pairing
 # link is revoked by its id:
