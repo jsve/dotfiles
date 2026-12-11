@@ -38,7 +38,8 @@ select_boxes() {
     declared="$want"
   fi
   # One line for each Incus instance: its name, clanker or other, and its status.
-  instances="$(sudo incus list --format json | jq -r '.[] | [.name,
+  # Incus's own records of the instances, not state reported from inside them.
+  instances="$(sudo incus query '/1.0/instances?recursion=1' | jq -r '.[] | [.name,
     (if .type == "virtual-machine" and (.profiles | index("clanker-box")) != null
       then "clanker" else "other" end), .status] | @tsv')" || return 1
   for n in $declared; do
@@ -86,3 +87,27 @@ printable() { LC_ALL=C tr -cd '\11\12\40-\176'; }
 
 # Text with Unicode kept but control characters removed, for output that needs Unicode.
 no_controls() { LC_ALL=C sed -u $'s/[\x01-\x08\x0b-\x1f\x7f]//g; s/\xc2[\x80-\x9f]//g'; }
+
+# Usage: as_agent <box> <program> [args...]
+# Runs a program as the agent user, in its home, with the system environment but none of
+# the user's shell startup files. Give the program by its full path. No keystrokes for the box.
+as_agent() {
+  local box="$1" bin=/run/current-system/sw/bin
+  shift
+  sudo incus exec -n -T --cwd /home/clanker "$box" -- "$bin/runuser" -u clanker -- \
+    "$bin/bash" --noprofile --norc -c '. /etc/set-environment; exec "$@"' _ "$@"
+}
+
+# Usage: box_jq <box> <root|agent> <jq filter> <program> [args...]
+# Runs a program in the box and applies the jq filter to its output there, so this
+# machine never parses data from the box. Prints the result as plain text.
+box_jq() {
+  local box="$1" user="$2" filter="$3" bin=/run/current-system/sw/bin
+  shift 3
+  local run=("$bin/bash" -c 'set -o pipefail; "${@:3}" | "$1/jq" -r "$2"' _ "$bin" "$filter" "$@")
+  if [ "$user" = agent ]; then
+    as_agent "$box" "${run[@]}" 2>/dev/null | printable
+  else
+    sudo incus exec -n -T "$box" -- "${run[@]}" 2>/dev/null | printable
+  fi
+}

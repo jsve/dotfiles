@@ -79,6 +79,8 @@ in
       git
       codex
       t3-server
+      # Only the terminal definition, so shells in the box work from a Ghostty terminal.
+      ghostty.terminfo
       # Same signed-manifest pin as home/modules/claude-code.
       (claude-code.override {
         manifest = lib.importJSON ../../../home/modules/claude-code/manifest.json;

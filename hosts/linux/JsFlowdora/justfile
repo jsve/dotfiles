@@ -410,17 +410,14 @@ clanker-tailscale-join name="":
   guest_bin=/run/current-system/sw/bin
   t3_port=3773 # t3Port in hosts/vms/clanker-boxes/base.nix
   sudo -v
-  status_json() { sudo incus exec -n "$1" -- "$guest_bin/tailscale" status --json 2>/dev/null || true; }
-  joined() { local s; s="$(status_json "$1")"; grep -q '"BackendState": *"Running"' <<<"$s"; }
+  source "{{source_directory()}}/clanker-scripts/functions.sh"
+  joined() { [ "$(box_jq "$1" root '.BackendState' "$guest_bin/tailscale" status --json || true)" = Running ]; }
   # Fails unless the status shows the box running with its network map, the only state in
   # which a missing tag means the box has none.
   tags() {
-    local s
-    s="$(sudo incus exec -n "$1" -- "$guest_bin/tailscale" status --json 2>/dev/null)" || return 1
-    jq -er 'if .BackendState == "Running" and .Self.InNetworkMap == true
-      then (.Self.Tags // []) | join(" ") else error("not on the tailnet") end' <<<"$s" 2>/dev/null
+    box_jq "$1" root 'if .BackendState == "Running" and .Self.InNetworkMap == true
+      then (.Self.Tags // []) | join(" ") else error("not on the tailnet") end' "$guest_bin/tailscale" status --json
   }
-  source "{{source_directory()}}/clanker-scripts/functions.sh"
   names="$(select_boxes "{{name}}" running)"
   if [ -z "$names" ]; then
     echo "No declared box runs, so none can join. Start the box first."
@@ -487,28 +484,27 @@ clanker-check name="":
     echo "== $n"
     # No keystrokes or screen control for the box; it could fake prompts.
     box() { sudo incus exec -n "$n" -- "$@" 2>/dev/null; }
-    agent() { sudo incus exec -n "$n" -- su - clanker -c "$guest_bin/$1" 2>&1 || true; }
     prop() { box "$guest_bin/systemctl" show "$1" -p "$2" --value; }
+    status() { box_jq "$n" root "$1" "$guest_bin/tailscale" status --json || true; }
 
-    status="$(box "$guest_bin/tailscale" status --json 2>/dev/null || true)"
-    if jq -e '.BackendState == "Running" and ((.Self.Tags // []) | index("tag:clanker") != null)' <<<"$status" > /dev/null 2>&1; then
+    if [ "$(status '.BackendState == "Running" and ((.Self.Tags // []) | index("tag:clanker") != null)')" = true ]; then
       ok "on the tailnet with tag:clanker"
     else
       bad "not on the tailnet with tag:clanker"
     fi
-    dns="$(jq -r '.Self.DNSName // "" | split(".")[0]' <<<"$status" 2>/dev/null | printable || true)"
+    dns="$(status '.Self.DNSName // "" | split(".")[0]')"
     [ "$dns" = "$n" ] && ok "tailnet name matches the Incus name" || bad "tailnet name is '$dns', not '$n'"
-    serve="$(box "$guest_bin/tailscale" serve status --json 2>/dev/null || true)"
-    if jq -e --arg p "http://127.0.0.1:$t3_port" '[.Web[]?.Handlers[]?.Proxy] | index($p) != null' <<<"$serve" > /dev/null 2>&1; then
+    if [ "$(box_jq "$n" root "[.Web[]?.Handlers[]?.Proxy] | index(\"http://127.0.0.1:$t3_port\") != null" \
+      "$guest_bin/tailscale" serve status --json || true)" = true ]; then
       ok "HTTPS route to T3"
     else
       bad "no HTTPS route to T3"
     fi
 
-    hostname="$(box "$guest_bin/tailscale" debug prefs 2>/dev/null | jq -r '.Hostname // empty' 2>/dev/null || true)"
+    hostname="$(box_jq "$n" root '.Hostname // empty' "$guest_bin/tailscale" debug prefs || true)"
     if [[ ! "$hostname" =~ ^[A-Za-z0-9-]+$ ]]; then
       bad "could not test whether clanker can change Tailscale: no host name is set in Tailscale"
-    elif grep -qi denied <<<"$(agent "tailscale set --hostname=$hostname")"; then
+    elif grep -qi denied <<<"$(as_agent "$n" "$guest_bin/tailscale" set --hostname="$hostname" 2>&1 | printable || true)"; then
       ok "clanker cannot change Tailscale"
     else
       bad "clanker can change Tailscale"
@@ -528,7 +524,8 @@ clanker-check name="":
     # The probe that T3 makes before it puts agents in their own memory-limited group.
     uid="$(box "$guest_bin/id" -u clanker)"
     [[ " $env " == *" XDG_RUNTIME_DIR=/run/user/$uid "* ]] && ok "T3 has XDG_RUNTIME_DIR" || bad "T3 lacks XDG_RUNTIME_DIR"
-    if box su - clanker -c "XDG_RUNTIME_DIR=/run/user/$uid $guest_bin/systemd-run --user --scope --quiet --collect --property=Delegate=yes -- true" > /dev/null 2>&1; then
+    if as_agent "$n" "$guest_bin/env" "XDG_RUNTIME_DIR=/run/user/$uid" \
+      "$guest_bin/systemd-run" --user --scope --quiet --collect --property=Delegate=yes -- true > /dev/null 2>&1; then
       ok "agents can get their own memory-limited group"
     else
       bad "agents cannot get their own memory-limited group"
@@ -539,14 +536,14 @@ clanker-check name="":
     # Sign-in state, from the agents' own status commands; only the method and end date.
     #   https://code.claude.com/docs/en/cli-reference.md
     #   https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/cli/src/login.rs#L516-L582
-    claude="$(box su - clanker -c "claude auth status" 2>/dev/null || true)"
-    if jq -e '.authMethod == "claude.ai"' <<<"$claude" > /dev/null 2>&1; then
-      ends="$(jq -r '.loginExpiresAt // "unknown"' <<<"$claude" | LC_ALL=C tr -cd '[:alnum:]:. -')"
-      info "Claude Code is signed in; the sign-in ends by $ends"
+    claude="$(box_jq "$n" agent '[.authMethod // "none", .loginExpiresAt // "unknown"] | @tsv' \
+      "$guest_bin/claude" auth status || true)"
+    if [ "${claude%%$'\t'*}" = claude.ai ]; then
+      info "Claude Code is signed in; the sign-in ends by ${claude#*$'\t'}"
     else
       info "Claude Code is not signed in with a subscription"
     fi
-    codex="$(sudo incus exec -n "$n" -- su - clanker -c "codex login status" 2>&1 || true)"
+    codex="$(as_agent "$n" "$guest_bin/codex" login status 2>&1 | printable || true)"
     if grep -qx "Logged in using ChatGPT" <<<"$codex"; then
       info "Codex is signed in with ChatGPT"
     else
@@ -555,7 +552,7 @@ clanker-check name="":
 
     # Only devices that are online: for those, a timeout means the tailnet dropped the
     # connection, and a refusal or an answer means it got through.
-    peers="$(jq -r '.Peer // {} | .[] | select(.Online == true) | .TailscaleIPs[0] // empty' <<<"$status" 2>/dev/null || true)"
+    peers="$(status '.Peer // {} | .[] | select(.Online == true) | .TailscaleIPs[0] // empty')"
     [ -n "$peers" ] || bad "outbound access not tried: no other device on the tailnet is online. Bring one online and run this again"
     for ip in $peers; do
       [[ "$ip" =~ ^[0-9A-Fa-f.:]+$ ]] || { bad "unexpected peer address from the box"; continue; }
@@ -586,14 +583,13 @@ clanker-t3-pair name:
     echo "Error: {{name}} does not run. Start it first." >&2
     exit 1
   fi
-  dns="$(sudo incus exec -n "$n" -- "$guest_bin/tailscale" status --json 2>/dev/null \
-    | jq -r '.Self.DNSName | rtrimstr(".")' 2>/dev/null || true)"
+  dns="$(box_jq "$n" root '.Self.DNSName // empty | rtrimstr(".")' "$guest_bin/tailscale" status --json || true)"
   if [[ ! "$dns" =~ ^[A-Za-z0-9.-]+$ ]]; then
     echo "Error: $n has no tailnet name. Join it first: just flowdora clanker-tailscale-join $n" >&2
     exit 1
   fi
   # No keystrokes or screen control for the box; it could fake prompts.
-  sudo incus exec -n "$n" -- su - clanker -c "t3 auth pairing create --base-url https://$dns/" 2>&1 | printable
+  as_agent "$n" "$guest_bin/t3" auth pairing create --base-url "https://$dns/" 2>&1 | printable
 
 # Signs Claude Code or Codex in on a box from this machine's browser, with no code to paste.
 # The agent's login in the box hands its sign-in URL to a stand-in browser; login-forward.py
@@ -607,8 +603,8 @@ clanker-service-login name service:
   guest_bin=/run/current-system/sw/bin
   service={{quote(service)}}
   case "$service" in
-    claude) login="claude auth login" ;;
-    codex) login="codex login" ;;
+    claude) login=(auth login) ;;
+    codex) login=(login) ;;
     *) echo "Error: the service must be claude or codex." >&2; exit 1 ;;
   esac
   # Python from this flake's pinned nixpkgs, standard library only.
@@ -647,7 +643,9 @@ clanker-service-login name service:
   feeder=$!
   echo "== Sign in only on the page that opens in this machine's browser. Do not use links the box prints."
   echo "== Press Ctrl+C to stop."
-  sudo -n incus exec -t "$n" -- su -l clanker -c "BROWSER=/run/clanker-browser $login" <&3 \
+  # The agent's own binary, as the agent user, without the user's shell startup files.
+  sudo -n incus exec -t --cwd /home/clanker "$n" -- "$guest_bin/runuser" -u clanker -- "$guest_bin/bash" --noprofile --norc \
+    -c '. /etc/set-environment; BROWSER=/run/clanker-browser exec "$@"' _ "$guest_bin/$service" "${login[@]}" <&3 \
     | printable
   echo "== The login in $n has ended."
 
@@ -673,27 +671,26 @@ clanker-service-logout name services:
   source "{{source_directory()}}/clanker-scripts/functions.sh"
   sudo -v
   n="$(running_box {{quote(name)}})"
-  as_clanker() { sudo incus exec -n "$n" -- su -l clanker -c "$1"; }
   # No keystrokes or screen control for the box; it could fake prompts.
   shown() { "$@" 2>&1 | printable; }
   # Revokes each id that `t3 auth <kind> list --json` prints in the given field.
   t3_revoke() {
-    local json ids id
-    json="$(as_clanker "t3 auth $1 list --json" 2>/dev/null)" || { echo "Error: could not list T3 $1s." >&2; return 1; }
-    ids="$(jq -r --arg f "$2" 'if type == "array" then .[][$f] else error("not a list") end' <<<"$json")" || return 1
+    local ids id
+    ids="$(box_jq "$n" agent "if type == \"array\" then .[].$2 else error(\"not a list\") end" \
+      "$guest_bin/t3" auth "$1" list --json)" || { echo "Error: could not list T3 $1s." >&2; return 1; }
     mapfile -t ids <<<"$ids"
     for id in "${ids[@]}"; do
       [ -n "$id" ] || continue
       [[ "$id" =~ ^[A-Za-z0-9_][A-Za-z0-9_.:-]*$ ]] || { echo "Error: T3 listed an unexpected $1 id." >&2; return 1; }
-      shown as_clanker "t3 auth $1 revoke $id" || return 1
+      shown as_agent "$n" "$guest_bin/t3" auth "$1" revoke "$id" || return 1
     done
   }
   failed=0
   for s in "${list[@]}"; do
     echo "== $n: signing out of $s"
     case "$s" in
-      claude) shown as_clanker "claude auth logout" || failed=1 ;;
-      codex) shown as_clanker "codex logout" || failed=1 ;;
+      claude) shown as_agent "$n" "$guest_bin/claude" auth logout || failed=1 ;;
+      codex) shown as_agent "$n" "$guest_bin/codex" logout || failed=1 ;;
       t3) { t3_revoke session sessionId && t3_revoke pairing id; } || failed=1 ;;
       tailscale) shown sudo incus exec -n "$n" -- "$guest_bin/tailscale" logout || failed=1 ;;
     esac

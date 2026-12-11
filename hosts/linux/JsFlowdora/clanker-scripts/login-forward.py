@@ -30,11 +30,10 @@ URL_WAIT = 30
 REDIRECT_WAIT = 240
 
 # Each agent's sign-in request. The URL opened here is built from these values; from the
-# box it takes only the PKCE challenge, the state, the redirect port and, for Claude, its
-# scopes within the list below. So a box cannot get this browser to approve another app,
-# wider access, or anything else.
-#   Claude Code (closed source; as seen in 2.1.x): the scopes are those its subscription
-#   sign-in asks for, and a new one is refused until it is added here; the redirect is
+# box it takes only the PKCE challenge, the state, the redirect port and, for Claude, the
+# scopes Claude Code asks for. So a box cannot get this browser to approve another app or
+# send the result anywhere but the agent's own local listener.
+#   Claude Code (closed source; as seen in 2.1.x): the redirect is
 #   http://localhost:<random port>/callback.
 #   Codex: https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/login/src/server.rs#L580-L620
 #   (client: auth/manager.rs#L1897). Its login ends only when its /success page is
@@ -47,21 +46,6 @@ AGENTS = {
             "client_id": "9d1c250a-e61b-44d9-88ed-5944d1962f5e",
             "response_type": "code",
         },
-        "scopes": {
-            "org:create_api_key",
-            "org:desktop_config",
-            "user:profile",
-            "user:inference",
-            "user:sessions:claude_code",
-            "user:mcp_servers",
-            "user:file_upload",
-            "user:plugins",
-            "user:privacy_consents:write",
-            "user:projects:read",
-            "user:projects:write",
-        },
-        # A Claude Code sign-in asks for these; an inference-only (long-lived token) one does not.
-        "needs": {"user:inference", "user:profile", "user:sessions:claude_code"},
         "redirect_host": "localhost",
         "callback": "/callback",
         "state_suffixes": ("",),
@@ -77,7 +61,6 @@ AGENTS = {
             "codex_cli_simplified_flow": "true",
             "originator": "codex_cli_rs",
         },
-        "scopes": None,
         "redirect_host": "127.0.0.1",
         "callback": "/auth/callback",
         # The returned state may carry one known suffix (login/src/callback_params.rs#L1).
@@ -91,7 +74,8 @@ CHALLENGE = re.compile(r"[A-Za-z0-9_-]{43}")
 # The redirect values passed on to the box, and the characters they may hold.
 PASSED = ("code", "state", "error")
 VALUE = re.compile(r"[A-Za-z0-9._~+/=-]{1,2048}")
-# Names that may be shown when a request is refused.
+# A plain list of scope names, and names that may be shown when a request is refused.
+SCOPES = re.compile(r"[A-Za-z0-9_.:-]{1,64}( [A-Za-z0-9_.:-]{1,64}){0,31}")
 NAME = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 
 child = None
@@ -200,16 +184,10 @@ def check_url(raw, agent):
     ):
         raise Refused("the redirect is not the agent's own local one")
     request = dict(spec["fixed"])
-    if spec["scopes"] is not None:
-        if not query.get("scope", [""])[0]:
-            raise Refused("no scopes")
-        scopes = query.get("scope", [""])[0].split(" ")
-        unknown = set(scopes) - spec["scopes"]
-        if unknown:
-            raise Refused("unknown scopes: " + " ".join(sorted(x for x in unknown if NAME.fullmatch(x))))
-        if not spec["needs"] <= set(scopes):
-            raise Refused("the scopes are not those of a normal sign-in")
-        request["scope"] = " ".join(scopes)
+    if "scope" not in spec["fixed"]:
+        if not SCOPES.fullmatch(query.get("scope", [""])[0]):
+            raise Refused("the scope list is missing or not plain names")
+        request["scope"] = query["scope"][0]
     state = query["state"][0]
     request.update(
         redirect_uri=f"http://{host}:{port}{spec['callback']}",

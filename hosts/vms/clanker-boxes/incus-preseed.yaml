@@ -40,6 +40,8 @@ profiles:
       security.secureboot: "false"
       # Boxes start only when told to, not when JsFlowdora boots.
       boot.autostart: "false"
+      # How long a box gets to shut down with the host, as with clanker-stop.
+      boot.host_shutdown_timeout: "60"
     devices:
       root:
         type: disk
