@@ -256,9 +256,13 @@ clanker-start name="":
       echo "$n already runs."
       continue
     fi
-    if [ -z {{quote(name)}} ] \
-      && [ "$(sudo incus config get "$n" volatile.last_state.power)" != RUNNING ]; then
-      continue
+    if [ -z {{quote(name)}} ]; then
+      if ! last="$(sudo incus config get "$n" volatile.last_state.power)"; then
+        echo "Error: could not read whether $n ran at shutdown." >&2
+        failed=1
+        continue
+      fi
+      [ "$last" = RUNNING ] || continue
     fi
     if sudo incus start "$n"; then
       echo "✓ $n started."
@@ -591,10 +595,12 @@ clanker-t3-pair name:
   # No keystrokes or screen control for the box; it could fake prompts.
   as_agent "$n" "$guest_bin/t3" auth pairing create --base-url "https://$dns/" 2>&1 | printable
 
-# Signs Claude Code or Codex in on a box from this machine's browser, with no code to paste.
-# The agent's login in the box hands its sign-in URL to a stand-in browser; login-forward.py
-# opens it here and passes the browser's redirect into the box.
-[doc('Sign Claude Code (claude) or Codex (codex) in on a box from this machine')]
+# Signs Claude Code or Codex in on a box with the agent's own sign-in for machines without
+# a browser: open the page it prints in a browser here, then enter the code as it asks.
+# This is interactive, so the box gets what is typed until the login ends.
+#   https://code.claude.com/docs/en/authentication.md
+#   https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/login/src/device_code_auth.rs#L149-L180
+[doc('Sign Claude Code (claude) or Codex (codex) in on a box; open the page it prints and enter the code')]
 [group('clanker')]
 [linux]
 clanker-service-login name service:
@@ -603,51 +609,21 @@ clanker-service-login name service:
   guest_bin=/run/current-system/sw/bin
   service={{quote(service)}}
   case "$service" in
-    claude) login=(auth login) ;;
-    codex) login=(login) ;;
+    claude)
+      login=(auth login)
+      page="https://claude.com/cai/oauth/authorize or https://claude.ai/oauth/authorize" ;;
+    codex)
+      login=(login --device-auth)
+      page="https://auth.openai.com/codex/device" ;;
     *) echo "Error: the service must be claude or codex." >&2; exit 1 ;;
   esac
-  # Python from this flake's pinned nixpkgs, standard library only.
-  python="$(nix --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths \
-    --inputs-from "{{justfile_directory()}}" nixpkgs#python313)/bin/python3"
-  [ -x "$python" ] || { echo "Error: could not get Python from the flake" >&2; exit 1; }
   source "{{source_directory()}}/clanker-scripts/functions.sh"
   sudo -v
   n="$(running_box {{quote(name)}})"
-  browser="$(mktemp)"
-  helper=""
-  feeder=""
-  cleanup() {
-    [ -z "$feeder" ] || kill "$feeder" 2>/dev/null || true
-    if [ -n "$helper" ]; then
-      # A moment for the listener to answer the browser before it stops.
-      for _ in 1 2 3; do kill -0 "$helper" 2>/dev/null || break; sleep 1; done
-      kill "$helper" 2>/dev/null || true
-    fi
-    timeout 20 sudo -n incus exec -n -T "$n" -- "$guest_bin/rm" -f /run/clanker-browser /tmp/clanker-login-url \
-      > /dev/null 2>&1 || true
-    rm -f "$browser"
-  }
-  trap cleanup EXIT
-  cat > "$browser" <<'EOF'
-  #!/bin/sh
-  printf '%s\n' "$1" > /tmp/clanker-login-url
-  EOF
-  sudo incus exec -n -T "$n" -- "$guest_bin/rm" -f /tmp/clanker-login-url > /dev/null 2>&1 \
-    || { echo "Error: could not prepare $n for the sign-in." >&2; exit 1; }
-  sudo incus file push --mode 0755 --uid 0 --gid 0 "$browser" "$n/run/clanker-browser"
-  "$python" -I "{{source_directory()}}/clanker-scripts/login-forward.py" "$n" "$service" &
-  helper=$!
-  # No keystrokes or screen control for the box; it could fake prompts.
-  exec 3< <(exec sleep 900)
-  feeder=$!
-  echo "== Sign in only on the page that opens in this machine's browser. Do not use links the box prints."
-  echo "== Press Ctrl+C to stop."
+  echo "== Open the sign-in page only if it starts with $page"
   # The agent's own binary, as the agent user, without the user's shell startup files.
-  sudo -n incus exec -t --cwd /home/clanker "$n" -- "$guest_bin/runuser" -u clanker -- "$guest_bin/bash" --noprofile --norc \
-    -c '. /etc/set-environment; BROWSER=/run/clanker-browser exec "$@"' _ "$guest_bin/$service" "${login[@]}" <&3 \
-    | printable
-  echo "== The login in $n has ended."
+  sudo incus exec -t --cwd /home/clanker "$n" -- "$guest_bin/runuser" -u clanker -- \
+    "$guest_bin/bash" --noprofile --norc -c '. /etc/set-environment; exec "$@"' _ "$guest_bin/$service" "${login[@]}"
 
 # Signs a box out of services. T3 has no "revoke all", so each client session and pairing
 # link is revoked by its id:

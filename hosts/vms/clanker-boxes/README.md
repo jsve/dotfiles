@@ -7,7 +7,7 @@ Sandboxed coding-agent VMs on JsFlowdora.
 - Managed with `just flowdora clanker-host-setup`, `clanker-image`, `clanker-create <name>`, `clanker-start [name]`, `clanker-stop [name]`, `clanker-publish`, `clanker-update [name]`, `clanker-resources [name]` and `clanker-check [name]`
 - `clanker-tailscale-join [name]` joins boxes to the tailnet as tagged devices and routes HTTPS to their T3 server; `clanker-t3-pair <name>` prints a link that pairs the T3 app with a box
 - Boxes shut down cleanly with JsFlowdora and do not start when it boots; `clanker-start` without a name starts the boxes that ran when it shut down
-- `clanker-service-login <name> <claude|codex>` signs an agent in on a box from JsFlowdora's browser; `clanker-service-logout <name> <services>` signs a box out of a comma-separated list of `claude`, `codex`, `t3` and `tailscale`
+- `clanker-service-login <name> <claude|codex>` signs an agent in on a box: open the page it prints and enter the code as it asks. Codex uses device code sign-in, which must be turned on in the ChatGPT security settings; `clanker-service-logout <name> <services>` signs a box out of a comma-separated list of `claude`, `codex`, `t3` and `tailscale`
 - Each box has its own agent sign-ins; never copy them between boxes
 - `clanker-service-logout` runs in the box, so it only helps on a box you trust. For a box that may be compromised, sign out all devices in the Claude and ChatGPT account settings, and remove the box in the Tailscale admin console
 - JsFlowdora builds one starter image. After that each box rebuilds itself, at boot and on `clanker-update`, from a committed copy of this repo that `clanker-publish` places in a folder mounted read-only into the boxes; boxes never pull from GitHub
