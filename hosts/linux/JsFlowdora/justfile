@@ -142,6 +142,8 @@ clanker-host-setup: && clanker-publish
   set -euo pipefail
   sudo dnf install -y incus
   sudo systemctl enable --now incus.socket
+  # Shuts the boxes down cleanly with the host.
+  sudo systemctl enable --now incus-startup.service
   # The folder shared read-only into every box; the profile in the preseed refers to it.
   sudo mkdir -p /var/lib/clanker-boxes/share
   boxes="{{justfile_directory()}}/hosts/vms/clanker-boxes"
@@ -202,12 +204,12 @@ clanker-image config="clanker-boxes-base":
     exit 0
   fi
   sudo incus image import --alias "{{config}}" --reuse "$meta"/tarball/*.tar.xz "$image"/*.qcow2
-  echo "✓ Imported image '{{config}}'. Launch with: just flowdora clanker-launch <name>"
+  echo "✓ Imported image '{{config}}'. Create a box with: just flowdora clanker-create <name>"
 
 [doc('Create and start a VM from an imported image, with the CPUs, memory and disk its configuration declares')]
 [group('clanker')]
 [linux]
-clanker-launch name image="clanker-boxes-base":
+clanker-create name image="clanker-boxes-base":
   #!/usr/bin/env bash
   set -euo pipefail
   # A new box switches to the published copy within a minute of booting, whatever the
@@ -231,6 +233,73 @@ clanker-launch name image="clanker-boxes-base":
     --config limits.cpu="$cpus" --config limits.memory="${memory}GiB" --device root,size="${disk}GiB"
   echo "✓ {{name}} runs with $cpus CPUs, ${memory}GiB memory and a ${disk}GiB disk."
   echo "Shell as the agent user: sudo incus exec {{name}} -- su - clanker"
+
+# Without a name: the boxes that ran when JsFlowdora shut down. Incus keeps that state
+# on a host shutdown, and records a box as stopped when it is stopped otherwise:
+#   https://github.com/lxc/incus/blob/v7.0.0/cmd/incusd/instances.go#L535-L538
+[doc('Start one box, or the boxes that ran when JsFlowdora shut down')]
+[group('clanker')]
+[linux]
+clanker-start name="":
+  #!/usr/bin/env bash
+  set -euo pipefail
+  source "{{source_directory()}}/clanker-scripts/functions.sh"
+  sudo -v
+  names="$(select_boxes {{quote(name)}})"
+  running="$(select_boxes {{quote(name)}} running 2>/dev/null)" \
+    || { echo "Error: could not read which boxes run." >&2; exit 1; }
+  running=" $(tr '\n' ' ' <<<"$running") "
+  failed=0
+  started=0
+  for n in $names; do
+    if [[ "$running" == *" $n "* ]]; then
+      echo "$n already runs."
+      continue
+    fi
+    if [ -z {{quote(name)}} ]; then
+      if ! last="$(sudo incus config get "$n" volatile.last_state.power)"; then
+        echo "Error: could not read whether $n ran at shutdown." >&2
+        failed=1
+        continue
+      fi
+      [ "$last" = RUNNING ] || continue
+    fi
+    if sudo incus start "$n"; then
+      echo "✓ $n started."
+      started=1
+    else
+      failed=1
+    fi
+  done
+  if [ -z {{quote(name)}} ] && [ "$started" = 0 ] && [ "$failed" = 0 ]; then
+    echo "Nothing to start: no stopped box ran when JsFlowdora shut down. Start one by name: just flowdora clanker-start <name>"
+  fi
+  exit "$failed"
+
+# A box may ignore the request to shut down, so it is forced off after a minute.
+[doc('Stop one box, or every declared box')]
+[group('clanker')]
+[linux]
+clanker-stop name="":
+  #!/usr/bin/env bash
+  set -euo pipefail
+  source "{{source_directory()}}/clanker-scripts/functions.sh"
+  sudo -v
+  names="$(select_boxes {{quote(name)}} running)"
+  if [ -z "$names" ]; then
+    if [ -n {{quote(name)}} ]; then echo {{quote(name)}}" does not run."; else echo "No box runs."; fi
+  fi
+  failed=0
+  for n in $names; do
+    if sudo incus stop --timeout 60 "$n"; then
+      echo "✓ $n stopped."
+    elif sudo incus stop --force "$n"; then
+      echo "✓ $n did not shut down in time and was forced off."
+    else
+      failed=1
+    fi
+  done
+  exit "$failed"
 
 # Boxes never read this checkout or GitHub. They rebuild themselves from a root-owned
 # copy under /var/lib/clanker-boxes/share, which Incus mounts into them read-only, and
@@ -282,9 +351,9 @@ clanker-update name="": clanker-publish (clanker-resources name)
   for n in $names; do
     echo "== $n: applying the published configuration (a few minutes if something changed)"
     # The box's own clock, so that only this run's log lines are shown afterwards.
-    since="$(sudo incus exec "$n" -- "$guest_bin/date" +%s)"
-    sudo incus exec "$n" -- "$guest_bin/systemctl" start clanker-apply || failed="$failed $n"
-    sudo incus exec "$n" -- "$guest_bin/journalctl" --unit clanker-apply --since "@$since" --lines 8 --no-pager --output cat || true
+    since="$(sudo incus exec -n "$n" -- "$guest_bin/date" +%s)"
+    sudo incus exec -n "$n" -- "$guest_bin/systemctl" start clanker-apply 2>&1 | printable || failed="$failed $n"
+    sudo incus exec -n "$n" -- "$guest_bin/journalctl" --unit clanker-apply --since "@$since" --lines 8 --no-pager --output cat 2>&1 | printable || true
   done
   if [ -n "$failed" ]; then
     echo "Error: update failed on:$failed. Those boxes still run their previous system." >&2
@@ -338,24 +407,21 @@ clanker-resources name="": clanker-publish
 [doc('Join one box, or every running declared box, to the tailnet by QR code, and route HTTPS to its T3 server')]
 [group('clanker')]
 [linux]
-clanker-tailscale-up name="":
+clanker-tailscale-join name="":
   #!/usr/bin/env bash
   set -euo pipefail
   trap 'echo; echo "Interrupted." >&2; exit 130' INT
   guest_bin=/run/current-system/sw/bin
   t3_port=3773 # t3Port in hosts/vms/clanker-boxes/base.nix
   sudo -v
-  status_json() { sudo incus exec "$1" -- "$guest_bin/tailscale" status --json 2>/dev/null || true; }
-  joined() { local s; s="$(status_json "$1")"; grep -q '"BackendState": *"Running"' <<<"$s"; }
+  source "{{source_directory()}}/clanker-scripts/functions.sh"
+  joined() { [ "$(box_jq "$1" root '.BackendState' "$guest_bin/tailscale" status --json || true)" = Running ]; }
   # Fails unless the status shows the box running with its network map, the only state in
   # which a missing tag means the box has none.
   tags() {
-    local s
-    s="$(sudo incus exec "$1" -- "$guest_bin/tailscale" status --json)" || return 1
-    jq -er 'if .BackendState == "Running" and .Self.InNetworkMap == true
-      then (.Self.Tags // []) | join(" ") else error("not on the tailnet") end' <<<"$s" 2>/dev/null
+    box_jq "$1" root 'if .BackendState == "Running" and .Self.InNetworkMap == true
+      then (.Self.Tags // []) | join(" ") else error("not on the tailnet") end' "$guest_bin/tailscale" status --json
   }
-  source "{{source_directory()}}/clanker-scripts/functions.sh"
   names="$(select_boxes "{{name}}" running)"
   if [ -z "$names" ]; then
     echo "No declared box runs, so none can join. Start the box first."
@@ -368,8 +434,9 @@ clanker-tailscale-up name="":
     else
       echo "== $n: this sign-in should give the box the name '$n' and the tag tag:clanker."
       echo "   The QR page does not show these. Check both on the Machines page of the Tailscale console."
-      sudo incus exec "$n" -- "$guest_bin/tailscale" up --qr \
-        --advertise-tags=tag:clanker --hostname="$n" --accept-dns=false
+      # The QR code needs Unicode, so only control characters are removed.
+      sudo incus exec -n "$n" -- "$guest_bin/tailscale" up --qr \
+        --advertise-tags=tag:clanker --hostname="$n" --accept-dns=false 2>&1 | no_controls
     fi
     if ! t="$(tags "$n")"; then
       echo "Error: could not check the tag of $n: it is not on the tailnet yet, or its status" >&2
@@ -378,7 +445,7 @@ clanker-tailscale-up name="":
       exit 1
     fi
     if [[ " $t " != *" tag:clanker "* ]]; then
-      if sudo incus exec "$n" -- "$guest_bin/tailscale" logout; then
+      if sudo incus exec -n "$n" -- "$guest_bin/tailscale" logout 2>&1 | printable; then
         echo "Error: $n does not have the tag tag:clanker. It was signed out of the tailnet." >&2
       else
         echo "Error: $n does not have the tag tag:clanker, and signing it out failed." >&2
@@ -386,7 +453,7 @@ clanker-tailscale-up name="":
       echo "Remove '$n' on the Machines page of the Tailscale console if it is listed there." >&2
       exit 1
     fi
-    sudo incus exec "$n" -- "$guest_bin/tailscale" serve --bg --https=443 "http://127.0.0.1:$t3_port"
+    sudo incus exec -n "$n" -- "$guest_bin/tailscale" serve --bg --https=443 "http://127.0.0.1:$t3_port" 2>&1 | printable
     echo "✓ $n is on the tailnet with the tag tag:clanker, with HTTPS routed to its T3 server."
   done
 
@@ -395,7 +462,7 @@ clanker-tailscale-up name="":
 # "denied". Settings, Serve and sign-in all need the same write right:
 #   https://github.com/tailscale/tailscale/blob/v1.104.6/ipn/localapi/localapi.go#L1011-L1023
 #   https://github.com/tailscale/tailscale/blob/v1.104.6/ipn/localapi/serve.go#L25-L49
-[doc('Check that a box is tagged, routes HTTPS to T3, refuses Tailscale changes by the agent user and cannot reach other devices')]
+[doc('Check that a box is tagged, routes HTTPS to T3, refuses Tailscale changes by the agent user and cannot reach other devices; show its agent sign-ins')]
 [group('clanker')]
 [linux]
 clanker-check name="":
@@ -416,31 +483,32 @@ clanker-check name="":
   failed=0
   ok() { echo "  ✓ $1"; }
   bad() { echo "  ✗ $1"; failed=1; }
+  info() { echo "  - $1"; }
   for n in $names; do
     echo "== $n"
-    box() { sudo incus exec "$n" -- "$@"; }
-    agent() { sudo incus exec "$n" -- su - clanker -c "$guest_bin/$1" 2>&1 || true; }
+    # No keystrokes or screen control for the box; it could fake prompts.
+    box() { sudo incus exec -n "$n" -- "$@" 2>/dev/null; }
     prop() { box "$guest_bin/systemctl" show "$1" -p "$2" --value; }
+    status() { box_jq "$n" root "$1" "$guest_bin/tailscale" status --json || true; }
 
-    status="$(box "$guest_bin/tailscale" status --json 2>/dev/null || true)"
-    if jq -e '.BackendState == "Running" and ((.Self.Tags // []) | index("tag:clanker") != null)' <<<"$status" > /dev/null 2>&1; then
+    if [ "$(status '.BackendState == "Running" and ((.Self.Tags // []) | index("tag:clanker") != null)')" = true ]; then
       ok "on the tailnet with tag:clanker"
     else
       bad "not on the tailnet with tag:clanker"
     fi
-    dns="$(jq -r '.Self.DNSName // "" | split(".")[0]' <<<"$status" 2>/dev/null || true)"
+    dns="$(status '.Self.DNSName // "" | split(".")[0]')"
     [ "$dns" = "$n" ] && ok "tailnet name matches the Incus name" || bad "tailnet name is '$dns', not '$n'"
-    serve="$(box "$guest_bin/tailscale" serve status --json 2>/dev/null || true)"
-    if jq -e --arg p "http://127.0.0.1:$t3_port" '[.Web[]?.Handlers[]?.Proxy] | index($p) != null' <<<"$serve" > /dev/null 2>&1; then
+    if [ "$(box_jq "$n" root "[.Web[]?.Handlers[]?.Proxy] | index(\"http://127.0.0.1:$t3_port\") != null" \
+      "$guest_bin/tailscale" serve status --json || true)" = true ]; then
       ok "HTTPS route to T3"
     else
       bad "no HTTPS route to T3"
     fi
 
-    hostname="$(box "$guest_bin/tailscale" debug prefs 2>/dev/null | jq -r '.Hostname // empty' 2>/dev/null || true)"
+    hostname="$(box_jq "$n" root '.Hostname // empty' "$guest_bin/tailscale" debug prefs || true)"
     if [[ ! "$hostname" =~ ^[A-Za-z0-9-]+$ ]]; then
       bad "could not test whether clanker can change Tailscale: no host name is set in Tailscale"
-    elif grep -qi denied <<<"$(agent "tailscale set --hostname=$hostname")"; then
+    elif grep -qi denied <<<"$(as_agent "$n" "$guest_bin/tailscale" set --hostname="$hostname" 2>&1 | printable || true)"; then
       ok "clanker cannot change Tailscale"
     else
       bad "clanker can change Tailscale"
@@ -460,7 +528,8 @@ clanker-check name="":
     # The probe that T3 makes before it puts agents in their own memory-limited group.
     uid="$(box "$guest_bin/id" -u clanker)"
     [[ " $env " == *" XDG_RUNTIME_DIR=/run/user/$uid "* ]] && ok "T3 has XDG_RUNTIME_DIR" || bad "T3 lacks XDG_RUNTIME_DIR"
-    if box su - clanker -c "XDG_RUNTIME_DIR=/run/user/$uid $guest_bin/systemd-run --user --scope --quiet --collect --property=Delegate=yes -- true" > /dev/null 2>&1; then
+    if as_agent "$n" "$guest_bin/env" "XDG_RUNTIME_DIR=/run/user/$uid" \
+      "$guest_bin/systemd-run" --user --scope --quiet --collect --property=Delegate=yes -- true > /dev/null 2>&1; then
       ok "agents can get their own memory-limited group"
     else
       bad "agents cannot get their own memory-limited group"
@@ -468,11 +537,29 @@ clanker-check name="":
     [[ " $(prop tailscaled Environment) " == *" TS_NO_LOGS_NO_SUPPORT=true "* ]] \
       && ok "Tailscale sends no logs upstream" || bad "Tailscale may send logs upstream"
 
+    # Sign-in state, from the agents' own status commands; only the method and end date.
+    #   https://code.claude.com/docs/en/cli-reference.md
+    #   https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/cli/src/login.rs#L516-L582
+    claude="$(box_jq "$n" agent '[.authMethod // "none", .loginExpiresAt // "unknown"] | @tsv' \
+      "$guest_bin/claude" auth status || true)"
+    if [ "${claude%%$'\t'*}" = claude.ai ]; then
+      ok "Claude Code is signed in; the sign-in ends by ${claude#*$'\t'}"
+    else
+      info "Claude Code is not signed in with a subscription"
+    fi
+    codex="$(as_agent "$n" "$guest_bin/codex" login status 2>&1 | printable || true)"
+    if grep -qx "Logged in using ChatGPT" <<<"$codex"; then
+      ok "Codex is signed in with ChatGPT"
+    else
+      info "Codex is not signed in with ChatGPT"
+    fi
+
     # Only devices that are online: for those, a timeout means the tailnet dropped the
     # connection, and a refusal or an answer means it got through.
-    peers="$(jq -r '.Peer // {} | .[] | select(.Online == true) | .TailscaleIPs[0] // empty' <<<"$status" 2>/dev/null || true)"
+    peers="$(status '.Peer // {} | .[] | select(.Online == true) | .TailscaleIPs[0] // empty')"
     [ -n "$peers" ] || bad "outbound access not tried: no other device on the tailnet is online. Bring one online and run this again"
     for ip in $peers; do
+      [[ "$ip" =~ ^[0-9A-Fa-f.:]+$ ]] || { bad "unexpected peer address from the box"; continue; }
       for port in 22 443; do
         if box "$guest_bin/timeout" 4 "$guest_bin/bash" -c "</dev/tcp/$ip/$port" 2>/dev/null; then rc=0; else rc=$?; fi
         [ "$rc" = 124 ] && ok "cannot reach $ip:$port" || bad "reached $ip:$port"
@@ -500,10 +587,104 @@ clanker-t3-pair name:
     echo "Error: {{name}} does not run. Start it first." >&2
     exit 1
   fi
-  dns="$(sudo incus exec "$n" -- "$guest_bin/tailscale" status --json \
-    | sudo incus exec "$n" -- "$guest_bin/jq" -r '.Self.DNSName | rtrimstr(".")')"
+  dns="$(box_jq "$n" root '.Self.DNSName // empty | rtrimstr(".")' "$guest_bin/tailscale" status --json || true)"
   if [[ ! "$dns" =~ ^[A-Za-z0-9.-]+$ ]]; then
-    echo "Error: $n has no tailnet name. Join it first: just flowdora clanker-tailscale-up $n" >&2
+    echo "Error: $n has no tailnet name. Join it first: just flowdora clanker-tailscale-join $n" >&2
     exit 1
   fi
-  sudo incus exec "$n" -- su - clanker -c "t3 auth pairing create --base-url https://$dns/"
+  # No keystrokes or screen control for the box; it could fake prompts.
+  as_agent "$n" "$guest_bin/t3" auth pairing create --base-url "https://$dns/" 2>&1 | printable
+
+# Signs Claude Code or Codex in on a box with the agent's own sign-in for machines without
+# a browser. Codex: enter its code on the page it names. Claude: open its link, then type
+# the code the page shows here; that line is the only input the box gets.
+#   https://code.claude.com/docs/en/troubleshoot-install.md#oauth-login-fails-in-wsl2-ssh-or-containers
+#   https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/login/src/device_code_auth.rs#L149-L180
+[doc('Sign Claude Code (claude) or Codex (codex) in on a box; open the page it prints and enter the code')]
+[group('clanker')]
+[linux]
+clanker-service-login name service:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  guest_bin=/run/current-system/sw/bin
+  service={{quote(service)}}
+  case "$service" in
+    claude|codex) ;;
+    *) echo "Error: the service must be claude or codex." >&2; exit 1 ;;
+  esac
+  source "{{source_directory()}}/clanker-scripts/functions.sh"
+  sudo -v
+  n="$(running_box {{quote(name)}})"
+  if [ "$service" = codex ]; then
+    echo "== Open the page only if it is https://auth.openai.com/codex/device"
+    as_agent "$n" "$guest_bin/codex" login --device-auth 2>&1 | printable
+    exit
+  fi
+  echo "== Open the link only if it starts with https://claude.com/cai/oauth/authorize or https://claude.ai/oauth/authorize"
+  # As as_agent, but the login reads the code from what is written to fd 3.
+  shown="$(mktemp)"
+  trap 'rm -f "$shown"' EXIT
+  exec 3> >(sudo -n incus exec -T --cwd /home/clanker "$n" -- "$guest_bin/runuser" -u clanker -- \
+    "$guest_bin/bash" --noprofile --norc -c '. /etc/set-environment; exec "$@"' _ "$guest_bin/claude" auth login \
+    2>&1 | tee -p >(dd bs=1 count=65536 of="$shown" status=none) | printable)
+  login=$!
+  # Ask for the code only once the sign-in link is shown; if the login ends first, return its status.
+  while sleep 0.2 && ! grep -qE 'https://(claude\.com/cai|claude\.ai)/oauth/authorize' "$shown"; do
+    if ! kill -0 "$login" 2>/dev/null; then exec 3>&-; wait "$login"; exit; fi
+  done
+  read -r -p "== Type the code from the page, then Enter: " code
+  # If the login has already ended, its own error is shown and its status returned below.
+  trap '' PIPE
+  printf '%s\n' "$code" >&3 2>/dev/null || true
+  exec 3>&-
+  wait "$login"
+  echo "== T3 in $n sees this sign-in only after a restart of the box, which ends its open sessions."
+
+# Signs a box out of services. T3 has no "revoke all", so each client session and pairing
+# link is revoked by its id:
+#   https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/apps/server/src/cli/auth.ts#L136-L185
+#   https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/apps/server/src/cli/auth.ts#L328-L378
+[doc('Sign a box out of services, given as a comma-separated list of claude, codex, t3 and tailscale')]
+[group('clanker')]
+[linux]
+clanker-service-logout name services:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  guest_bin=/run/current-system/sw/bin
+  IFS=, read -ra list <<<{{quote(services)}}
+  [ "${#list[@]}" -gt 0 ] || { echo "Error: give one or more of claude, codex, t3 and tailscale." >&2; exit 1; }
+  for s in "${list[@]}"; do
+    case "$s" in
+      claude|codex|t3|tailscale) ;;
+      *) echo "Error: unknown service '$s'. Use claude, codex, t3 or tailscale." >&2; exit 1 ;;
+    esac
+  done
+  source "{{source_directory()}}/clanker-scripts/functions.sh"
+  sudo -v
+  n="$(running_box {{quote(name)}})"
+  # No keystrokes or screen control for the box; it could fake prompts.
+  shown() { "$@" 2>&1 | printable; }
+  # Revokes each id that `t3 auth <kind> list --json` prints in the given field.
+  t3_revoke() {
+    local ids id
+    ids="$(box_jq "$n" agent "if type == \"array\" then .[].$2 else error(\"not a list\") end" \
+      "$guest_bin/t3" auth "$1" list --json)" || { echo "Error: could not list T3 $1s." >&2; return 1; }
+    mapfile -t ids <<<"$ids"
+    for id in "${ids[@]}"; do
+      [ -n "$id" ] || continue
+      [[ "$id" =~ ^[A-Za-z0-9_][A-Za-z0-9_.:-]*$ ]] || { echo "Error: T3 listed an unexpected $1 id." >&2; return 1; }
+      shown as_agent "$n" "$guest_bin/t3" auth "$1" revoke "$id" || return 1
+    done
+  }
+  failed=0
+  for s in "${list[@]}"; do
+    echo "== $n: signing out of $s"
+    case "$s" in
+      claude) shown as_agent "$n" "$guest_bin/claude" auth logout || failed=1 ;;
+      codex) shown as_agent "$n" "$guest_bin/codex" logout || failed=1 ;;
+      t3) { t3_revoke session sessionId && t3_revoke pairing id; } || failed=1 ;;
+      tailscale) shown sudo incus exec -n "$n" -- "$guest_bin/tailscale" logout || failed=1 ;;
+    esac
+  done
+  [ "$failed" = 0 ] || echo "Error: not every sign-out completed; see above." >&2
+  exit "$failed"

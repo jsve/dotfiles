@@ -12,7 +12,7 @@ let
   hostShare = "/mnt/host";
   # T3 Code's headless server, which the desktop app pairs with. Pinned in pkgs/t3-server.
   t3-server = pkgs.callPackage ../../../pkgs/t3-server { };
-  # Local port of the T3 server. clanker-tailscale-up in the JsFlowdora justfile points
+  # Local port of the T3 server. clanker-tailscale-join in the JsFlowdora justfile points
   # the Tailscale route to it.
   t3Port = 3773;
   # Telemetry off. These two are conventions that many tools read, so they are set for
@@ -79,6 +79,8 @@ in
       git
       codex
       t3-server
+      # Only the terminal definition, so shells in the box work from a Ghostty terminal.
+      ghostty.terminfo
       # Same signed-manifest pin as home/modules/claude-code.
       (claude-code.override {
         manifest = lib.importJSON ../../../home/modules/claude-code/manifest.json;
@@ -126,7 +128,7 @@ in
     ignore_default_excludes = false
   '';
 
-  # Tailnet access. `just flowdora clanker-tailscale-up` joins the box and makes the HTTPS
+  # Tailnet access. `just flowdora clanker-tailscale-join` joins the box and makes the HTTPS
   # route to the T3 server.
   services.tailscale.enable = true;
   services.tailscale.disableUpstreamLogging = true;
@@ -173,7 +175,7 @@ in
       User = "clanker";
       WorkingDirectory = "/home/clanker";
       # Listens on the box itself only; Tailscale Serve forwards to it. The port is fixed
-      # because the route that clanker-tailscale-up makes points to it.
+      # because the route that clanker-tailscale-join makes points to it.
       ExecStart = "${t3-server}/bin/t3 serve --host 127.0.0.1 --port ${toString t3Port}";
       # Agents that get no group of their own run in the control group of this unit; with
       # OOMPolicy=stop, the unit would stop when one of them is killed for memory use.
