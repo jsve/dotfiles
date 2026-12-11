@@ -596,9 +596,9 @@ clanker-t3-pair name:
   as_agent "$n" "$guest_bin/t3" auth pairing create --base-url "https://$dns/" 2>&1 | printable
 
 # Signs Claude Code or Codex in on a box with the agent's own sign-in for machines without
-# a browser: open the page it prints in a browser here, then enter the code as it asks.
-# This is interactive, so the box gets what is typed until the login ends.
-#   https://code.claude.com/docs/en/authentication.md
+# a browser. Codex: enter its code on the page it names. Claude: open its link, then type
+# the code the page shows here; that line is the only input the box gets.
+#   https://code.claude.com/docs/en/troubleshoot-install.md#oauth-login-fails-in-wsl2-ssh-or-containers
 #   https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/login/src/device_code_auth.rs#L149-L180
 [doc('Sign Claude Code (claude) or Codex (codex) in on a box; open the page it prints and enter the code')]
 [group('clanker')]
@@ -609,21 +609,29 @@ clanker-service-login name service:
   guest_bin=/run/current-system/sw/bin
   service={{quote(service)}}
   case "$service" in
-    claude)
-      login=(auth login)
-      page="https://claude.com/cai/oauth/authorize or https://claude.ai/oauth/authorize" ;;
-    codex)
-      login=(login --device-auth)
-      page="https://auth.openai.com/codex/device" ;;
+    claude|codex) ;;
     *) echo "Error: the service must be claude or codex." >&2; exit 1 ;;
   esac
   source "{{source_directory()}}/clanker-scripts/functions.sh"
   sudo -v
   n="$(running_box {{quote(name)}})"
-  echo "== Open the sign-in page only if it starts with $page"
-  # The agent's own binary, as the agent user, without the user's shell startup files.
-  sudo incus exec -t --cwd /home/clanker "$n" -- "$guest_bin/runuser" -u clanker -- \
-    "$guest_bin/bash" --noprofile --norc -c '. /etc/set-environment; exec "$@"' _ "$guest_bin/$service" "${login[@]}"
+  if [ "$service" = codex ]; then
+    echo "== Open the page only if it is https://auth.openai.com/codex/device"
+    as_agent "$n" "$guest_bin/codex" login --device-auth 2>&1 | printable
+    exit
+  fi
+  echo "== Open the link only if it starts with https://claude.com/cai/oauth/authorize or https://claude.ai/oauth/authorize"
+  # As as_agent, but the login reads the code from what is written to fd 3.
+  exec 3> >(sudo -n incus exec -T --cwd /home/clanker "$n" -- "$guest_bin/runuser" -u clanker -- \
+    "$guest_bin/bash" --noprofile --norc -c '. /etc/set-environment; exec "$@"' _ "$guest_bin/claude" auth login \
+    2>&1 | printable)
+  login=$!
+  read -r -p "== The link appears below. Type the code from the page here, then Enter: " code
+  # If the login has already ended, its own error is shown and its status returned below.
+  trap '' PIPE
+  printf '%s\n' "$code" >&3 2>/dev/null || true
+  exec 3>&-
+  wait "$login"
 
 # Signs a box out of services. T3 has no "revoke all", so each client session and pairing
 # link is revoked by its id:
