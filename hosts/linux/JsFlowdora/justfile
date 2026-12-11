@@ -622,11 +622,17 @@ clanker-service-login name service:
   fi
   echo "== Open the link only if it starts with https://claude.com/cai/oauth/authorize or https://claude.ai/oauth/authorize"
   # As as_agent, but the login reads the code from what is written to fd 3.
+  shown="$(mktemp)"
+  trap 'rm -f "$shown"' EXIT
   exec 3> >(sudo -n incus exec -T --cwd /home/clanker "$n" -- "$guest_bin/runuser" -u clanker -- \
     "$guest_bin/bash" --noprofile --norc -c '. /etc/set-environment; exec "$@"' _ "$guest_bin/claude" auth login \
-    2>&1 | printable)
+    2>&1 | tee -p >(dd bs=1 count=65536 of="$shown" status=none) | printable)
   login=$!
-  read -r -p "== The link appears below. Type the code from the page here, then Enter: " code
+  # Ask for the code only once the link is shown; if the login ends first, return its status.
+  while sleep 0.2 && ! grep -q 'https://' "$shown"; do
+    if ! kill -0 "$login" 2>/dev/null; then exec 3>&-; wait "$login"; exit; fi
+  done
+  read -r -p "== Type the code from the page, then Enter: " code
   # If the login has already ended, its own error is shown and its status returned below.
   trap '' PIPE
   printf '%s\n' "$code" >&3 2>/dev/null || true
