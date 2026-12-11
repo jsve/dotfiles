@@ -628,8 +628,8 @@ clanker-service-login name service:
     "$guest_bin/bash" --noprofile --norc -c '. /etc/set-environment; exec "$@"' _ "$guest_bin/claude" auth login \
     2>&1 | tee -p >(dd bs=1 count=65536 of="$shown" status=none) | printable)
   login=$!
-  # Ask for the code only once the link is shown; if the login ends first, return its status.
-  while sleep 0.2 && ! grep -q 'https://' "$shown"; do
+  # Ask for the code only once the sign-in link is shown; if the login ends first, return its status.
+  while sleep 0.2 && ! grep -qE 'https://(claude\.com/cai|claude\.ai)/oauth/authorize' "$shown"; do
     if ! kill -0 "$login" 2>/dev/null; then exec 3>&-; wait "$login"; exit; fi
   done
   read -r -p "== Type the code from the page, then Enter: " code
