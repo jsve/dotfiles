@@ -543,13 +543,13 @@ clanker-check name="":
     claude="$(box_jq "$n" agent '[.authMethod // "none", .loginExpiresAt // "unknown"] | @tsv' \
       "$guest_bin/claude" auth status || true)"
     if [ "${claude%%$'\t'*}" = claude.ai ]; then
-      info "Claude Code is signed in; the sign-in ends by ${claude#*$'\t'}"
+      ok "Claude Code is signed in; the sign-in ends by ${claude#*$'\t'}"
     else
       info "Claude Code is not signed in with a subscription"
     fi
     codex="$(as_agent "$n" "$guest_bin/codex" login status 2>&1 | printable || true)"
     if grep -qx "Logged in using ChatGPT" <<<"$codex"; then
-      info "Codex is signed in with ChatGPT"
+      ok "Codex is signed in with ChatGPT"
     else
       info "Codex is not signed in with ChatGPT"
     fi
