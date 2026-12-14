@@ -12,6 +12,8 @@ let
   hostShare = "/mnt/host";
   # T3 Code's headless server, which the desktop app pairs with. Pinned in pkgs/t3-server.
   t3-server = pkgs.callPackage ../../../pkgs/t3-server { };
+  # Same signed upstream release as on JsFlowdora. Pinned in pkgs/codex.
+  codex = pkgs.callPackage ../../../pkgs/codex { };
   # Local port of the T3 server. clanker-tailscale-join in the JsFlowdora justfile points
   # the Tailscale route to it.
   t3Port = 3773;
@@ -108,9 +110,9 @@ in
   };
   # Codex reads this file last, over every other config. Upstream calls it legacy, so check
   # that it still applies on each Codex update.
-  #   https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/config/src/loader/README.md#L26-L29
-  #   https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/config/src/config_toml.rs#L551-L574
-  #   https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/config/src/shell_environment_policy.rs#L135-L136
+  #   https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/config/src/loader/README.md#L26-L29
+  #   https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/config/src/config_toml.rs#L552-L575
+  #   https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/config/src/shell_environment_policy.rs#L135-L136
   environment.etc."codex/managed_config.toml".text = ''
     check_for_update_on_startup = false
 

@@ -135,6 +135,9 @@ in
     ]
     ++ (with pkgs; [
       lm_sensors # Temperature sensor readings (Linux-only)
+      # OpenAI Codex CLI, pinned to a signed upstream release in pkgs/codex (`just update-codex`).
+      # The clanker boxes install their own (hosts/vms/clanker-boxes/base.nix).
+      (callPackage ../pkgs/codex { })
       # Fun ASCII/terminal toys (JsFlowdora only for now)
       cowsay
       sl
