@@ -6,14 +6,16 @@
 # release's codex-package tarball, verifies its Sigstore signature against the
 # identity of OpenAI's release workflow for that tag, and only then rewrites the file.
 #
-# The package is installed untouched, laid out as its codex-package.json describes:
-# bin/ (codex, codex-code-mode-host, codex-exec-server), codex-path/ (rg) and
-# codex-resources/ (bwrap, voice runtime). The binaries are static musl builds, so
-# they need no patching.
+# The package is installed untouched into $out, laid out as its codex-package.json
+# describes: bin/ (codex, codex-code-mode-host, codex-exec-server), codex-path/ (rg) and
+# codex-resources/ (bwrap, voice runtime). bin/codex is the real binary, with the rest
+# of the package next to it. The binaries are static musl builds, so they need no
+# patching.
 {
   lib,
   stdenvNoCC,
   fetchurl,
+  installShellFiles,
   zstd,
 }:
 let
@@ -34,7 +36,10 @@ stdenvNoCC.mkDerivation {
     sha256 = release.sha256.${system};
   };
 
-  nativeBuildInputs = [ zstd ];
+  nativeBuildInputs = [
+    installShellFiles
+    zstd
+  ];
   sourceRoot = ".";
 
   dontConfigure = true;
@@ -43,12 +48,14 @@ stdenvNoCC.mkDerivation {
 
   installPhase = ''
     runHook preInstall
-    mkdir -p "$out/libexec/codex" "$out/bin"
-    cp -R bin codex-package.json codex-path codex-resources "$out/libexec/codex/"
-    # A wrapper, not a symlink, so codex finds the rest of its package next to the
-    # real binary whichever way it resolves its own path.
-    printf '#!/bin/sh\nexec %s "$@"\n' "$out/libexec/codex/bin/codex" > "$out/bin/codex"
-    chmod +x "$out/bin/codex"
+    mkdir -p "$out"
+    cp -R bin codex-package.json codex-path codex-resources "$out/"
+    # Same completions as the nixpkgs package. HOME points into the build directory so
+    # codex writes nothing outside it.
+    HOME="$TMPDIR" CODEX_HOME="$TMPDIR/codex-home" installShellCompletion --cmd codex \
+      --bash <("$out/bin/codex" completion bash) \
+      --fish <("$out/bin/codex" completion fish) \
+      --zsh <("$out/bin/codex" completion zsh)
     runHook postInstall
   '';
 

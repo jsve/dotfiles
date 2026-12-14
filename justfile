@@ -121,8 +121,9 @@ update-claude channel="latest":
 # Downloads the codex-package tarball of a Codex release, verifies its Sigstore signature
 # with cosign, and only then rewrites pkgs/codex/release.json. The signature must come
 # from OpenAI's release workflow (rust-release.yml) running for that same tag, through
-# GitHub Actions' OIDC issuer, and be recorded in the public Rekor log. Afterwards run
-# `just switch` on the Linux machines. (The clanker boxes get Codex from nixpkgs.)
+# GitHub Actions' OIDC issuer, and be recorded in the public Rekor log. Afterwards commit
+# the pin, run `just switch` on the Linux machines, and `just flowdora clanker-update` to
+# publish it to the clanker boxes, which install the same package.
 #   https://github.com/openai/codex/blob/rust-v0.177.4/.github/workflows/rust-release.yml
 [doc('Update only Codex (Linux) to the latest signed release, or to a given version like 0.177.4')]
 [group('nix')]
@@ -168,7 +169,7 @@ update-codex version="latest":
   fi
   SHA="$(sha256sum "$TMP/codex.tar.zst" | cut -d' ' -f1)"
   jq -n --arg v "$VERSION" --arg s "$SHA" '{version: $v, sha256: {"x86_64-linux": $s}}' > "$FILE"
-  echo "✓ Codex set to $VERSION, signature verified. Run 'just switch' on the Linux machines to install."
+  echo "✓ Codex set to $VERSION, signature verified. Commit pkgs/codex/release.json, then run 'just switch' on the Linux machines and 'just flowdora clanker-update' for the clanker boxes."
 
 
 # Reads the checksums from the release's own SHA256SUMS file on GitHub and rewrites
