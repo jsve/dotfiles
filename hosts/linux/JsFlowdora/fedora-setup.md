@@ -48,6 +48,19 @@ set TemporaryTimeout = 0 (was = 30 and commented)
 
 GNOME power modes (via tuned-ppd) set the ASUS firmware profile: Power saver → `quiet`, Balanced → `balanced`, Performance → `performance`. Each sets real power limits, not just fans. Measured under CPU stress: Balanced holds ~52 W; Performance peaks ~85 W, then holds ~70 W.
 
+## GPU compute with ROCm (HIP)
+
+Installed ROCm to use the Radeon 8060S (Strix Halo) for HIP workloads like
+rendering in Blender Cycles. Used Fedora's packages so DNF handles updates.
+Added my account to the `render` and `video` groups for GPU access.
+
+```bash
+sudo dnf install rocm-hip rocminfo
+sudo usermod -aG render,video "$USER"
+```
+
+A session restart is likely required for the new group memberships to take effect.
+
 ## Hyprland (via Nix + home-manager)
 
 Reference: https://gist.github.com/AntonFriberg/1dcb1ee6bf2c92c5f641a6f764d582d9
