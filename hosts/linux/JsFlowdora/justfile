@@ -539,7 +539,6 @@ clanker-check name="":
 
     # Sign-in state, from the agents' own status commands; only the method and end date.
     #   https://code.claude.com/docs/en/cli-reference.md
-    #   https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/cli/src/login.rs#L572-L641
     claude="$(box_jq "$n" agent '[.authMethod // "none", .loginExpiresAt // "unknown"] | @tsv' \
       "$guest_bin/claude" auth status || true)"
     if [ "${claude%%$'\t'*}" = claude.ai ]; then
@@ -547,6 +546,8 @@ clanker-check name="":
     else
       info "Claude Code is not signed in with a subscription"
     fi
+    # API keys also give exit code 0, so match the exact line for a ChatGPT login.
+    #   https://developers.openai.com/codex/cli/reference/
     codex="$(as_agent "$n" "$guest_bin/codex" login status 2>&1 | printable || true)"
     if grep -qx "Logged in using ChatGPT" <<<"$codex"; then
       ok "Codex is signed in with ChatGPT"
@@ -599,7 +600,7 @@ clanker-t3-pair name:
 # a browser. Codex: enter its code on the page it names. Claude: open its link, then type
 # the code the page shows here; that line is the only input the box gets.
 #   https://code.claude.com/docs/en/troubleshoot-install.md#oauth-login-fails-in-wsl2-ssh-or-containers
-#   https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/login/src/device_code_auth.rs#L149-L180
+#   https://developers.openai.com/codex/auth/
 [doc('Sign Claude Code (claude) or Codex (codex) in on a box; open the page it prints and enter the code')]
 [group('clanker')]
 [linux]
