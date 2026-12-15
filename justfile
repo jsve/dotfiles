@@ -118,59 +118,12 @@ update-claude channel="latest":
   cp "$TMP/manifest.json" "$DIR/manifest.json"
   echo "✓ Claude Code manifest set to $VERSION ({{channel}}), signature verified. Run 'just switch' on the Linux machines to install."
 
-# Downloads the codex-package tarball of a Codex release, verifies its Sigstore signature
-# with cosign, and only then rewrites pkgs/codex/release.json. The signature must come
-# from OpenAI's release workflow (rust-release.yml) running for that same tag, through
-# GitHub Actions' OIDC issuer, and be recorded in the public Rekor log. Afterwards commit
-# the pin, run `just switch` on the Linux machines, and `just flowdora clanker-update` to
-# publish it to the clanker boxes, which install the same package.
-#   https://github.com/openai/codex/blob/rust-v0.177.4/.github/workflows/rust-release.yml
-[doc('Update only Codex (Linux) to the latest signed release, or to a given version like 0.177.4')]
+# Use the verifier from this repo's locked nixpkgs, including on the Mac.
+[doc('Pin the latest signed Codex release for Linux, or a specific version like 0.177.4')]
 [group('nix')]
 update-codex version="latest":
-  #!/usr/bin/env bash
-  set -euo pipefail
-  REPO="openai/codex"
-  TARGET="x86_64-unknown-linux-musl"
-  FILE="{{justfile_directory()}}/pkgs/codex/release.json"
-  if command -v cosign >/dev/null; then COSIGN=(cosign); else COSIGN=(nix run nixpkgs#cosign --); fi
-  if command -v zstd >/dev/null; then ZSTD=(zstd); else ZSTD=(nix run nixpkgs#zstd --); fi
-  VERSION="{{version}}"
-  if [ "$VERSION" = "latest" ]; then
-    VERSION="$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" | jq -r .tag_name)"
-  fi
-  VERSION="${VERSION#rust-v}"
-  if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    echo "Error: '$VERSION' is not a stable version number."
-    exit 1
-  fi
-  TAG="rust-v$VERSION"
-  TMP="$(mktemp -d)"
-  trap 'rm -rf "$TMP"' EXIT
-  URL="https://github.com/$REPO/releases/download/$TAG/codex-package-$TARGET.tar.zst"
-  echo "Downloading Codex $VERSION..."
-  curl -fsSL "$URL" -o "$TMP/codex.tar.zst"
-  curl -fsSL "$URL.sigstore" -o "$TMP/codex.tar.zst.sigstore"
-  if ! "${COSIGN[@]}" verify-blob \
-      --bundle "$TMP/codex.tar.zst.sigstore" \
-      --certificate-identity "https://github.com/$REPO/.github/workflows/rust-release.yml@refs/tags/$TAG" \
-      --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-      "$TMP/codex.tar.zst"; then
-    echo "Error: signature check failed for Codex $VERSION; release.json left unchanged."
-    exit 1
-  fi
-  # The signature already ties the tarball to this tag's release run. Also require the
-  # package to describe itself as this version and target, in the layout pkgs/codex expects.
-  META="$("${ZSTD[@]}" -dc "$TMP/codex.tar.zst" | tar -xOf - codex-package.json)"
-  if [ "$(jq -r '"\(.layoutVersion) \(.version) \(.target) \(.entrypoint)"' <<<"$META")" \
-      != "1 $VERSION $TARGET bin/codex" ]; then
-    echo "Error: the signed package is not the expected one for $VERSION; release.json left unchanged."
-    exit 1
-  fi
-  SHA="$(sha256sum "$TMP/codex.tar.zst" | cut -d' ' -f1)"
-  jq -n --arg v "$VERSION" --arg s "$SHA" '{version: $v, sha256: {"x86_64-linux": $s}}' > "$FILE"
-  echo "✓ Codex set to $VERSION, signature verified. Commit pkgs/codex/release.json, then run 'just switch' on the Linux machines and 'just flowdora clanker-update' for the clanker boxes."
-
+  @nix shell --inputs-from . nixpkgs#cosign nixpkgs#zstd nixpkgs#gnutar nixpkgs#coreutils nixpkgs#jq \
+    -c bash pkgs/codex/update.sh {{quote(version)}}
 
 # Reads the checksums from the release's own SHA256SUMS file on GitHub and rewrites
 # pkgs/t3-server/release.json. The checksums are only as trustworthy as that download:

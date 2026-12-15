@@ -59,3 +59,6 @@ with pkgs;
   # requires nixpkgs.config.allowUnfree = true;
   # vscode-extensions.ms-vscode-remote.remote-ssh
 ]
+++ lib.optionals stdenv.hostPlatform.isLinux [
+  bubblewrap # Codex looks for bwrap on PATH before falling back to its bundled copy.
+]
