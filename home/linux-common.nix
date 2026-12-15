@@ -40,7 +40,7 @@ let
 in
 {
   imports = [
-    ./modules/claude-code
+    ./modules/codex.nix
   ];
 
   # Enable generic Linux target for better integration on non-NixOS (Fedora)

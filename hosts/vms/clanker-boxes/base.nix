@@ -12,6 +12,10 @@ let
   hostShare = "/mnt/host";
   # T3 Code's headless server, which the desktop app pairs with. Pinned in pkgs/t3-server.
   t3-server = pkgs.callPackage ../../../pkgs/t3-server { };
+  # Same signed upstream release as on JsFlowdora. Pinned in pkgs/codex.
+  codex = pkgs.callPackage ../../../pkgs/codex { };
+  codexPolicy = import ../../../pkgs/codex/settings.nix;
+  toml = pkgs.formats.toml { };
   # Local port of the T3 server. clanker-tailscale-join in the JsFlowdora justfile points
   # the Tailscale route to it.
   t3Port = 3773;
@@ -100,33 +104,31 @@ in
   #   https://code.claude.com/docs/en/env-vars.md
   #   https://code.claude.com/docs/en/managed-settings.md
   environment.etc."claude-code/managed-settings.json".text = builtins.toJSON {
+    attribution = import ../../../home/modules/claude-code/attribution.nix;
     env = {
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
       CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL = "1";
       CLAUDE_CODE_SUBPROCESS_ENV_SCRUB = "1";
     };
   };
-  # Codex reads this file last, over every other config. Upstream calls it legacy, so check
-  # that it still applies on each Codex update.
-  #   https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/config/src/loader/README.md#L26-L29
-  #   https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/config/src/config_toml.rs#L551-L574
-  #   https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/config/src/shell_environment_policy.rs#L135-L136
-  environment.etc."codex/managed_config.toml".text = ''
-    check_for_update_on_startup = false
+  # Enforce policy for every user, including clanker and T3's app-server, even
+  # with a different CODEX_HOME or conflicting project, user or CLI settings.
+  # https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/config/src/loader/README.md#L26-L35
+  environment.etc."codex/managed_config.toml".source = toml.generate "codex-managed.toml" (
+    codexPolicy.settings
+    // {
+      shell_environment_policy = {
+        "inherit" = "all";
+        ignore_default_excludes = false;
+      };
+    }
+  );
 
-    [analytics]
-    enabled = false
-
-    [feedback]
-    enabled = false
-
-    [otel]
-    metrics_exporter = "none"
-
-    [shell_environment_policy]
-    inherit = "all"
-    ignore_default_excludes = false
-  '';
+  # The daemon consults requirements.toml separately from the CLI config.
+  # https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/app-server-daemon/src/update_policy.rs
+  environment.etc."codex/requirements.toml".source = toml.generate "codex-requirements.toml" {
+    features.daemon_updates = codexPolicy.autoUpdates;
+  };
 
   # Tailnet access. `just flowdora clanker-tailscale-join` joins the box and makes the HTTPS
   # route to the T3 server.

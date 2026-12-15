@@ -7,6 +7,7 @@
 
   imports = [
     ./core.nix # shell setup and command-line tools, shared with the clanker-box VMs
+    ./modules/claude-code
     ./modules/vscode.nix
   ];
 

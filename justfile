@@ -118,6 +118,12 @@ update-claude channel="latest":
   cp "$TMP/manifest.json" "$DIR/manifest.json"
   echo "✓ Claude Code manifest set to $VERSION ({{channel}}), signature verified. Run 'just switch' on the Linux machines to install."
 
+# Use the verifier from this repo's locked nixpkgs, including on the Mac.
+[doc('Pin the latest signed Codex release for Linux, or a specific version like 0.177.4')]
+[group('nix')]
+update-codex version="latest":
+  @nix shell --inputs-from . nixpkgs#cosign nixpkgs#zstd nixpkgs#gnutar nixpkgs#coreutils nixpkgs#jq \
+    -c bash pkgs/codex/update.sh {{quote(version)}}
 
 # Reads the checksums from the release's own SHA256SUMS file on GitHub and rewrites
 # pkgs/t3-server/release.json. The checksums are only as trustworthy as that download:
