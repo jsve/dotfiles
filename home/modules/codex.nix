@@ -1,4 +1,4 @@
-# Personal accounts on Fedora and macOS. Boxes enforce the same policy in /etc.
+# Install and configure Codex together on Fedora. Boxes enforce the same policy in /etc.
 {
   config,
   lib,
@@ -7,15 +7,21 @@
 }:
 let
   policy = import ../../pkgs/codex/settings.nix;
+  # Home Manager sets CODEX_HOME when home.preferXdgDirectories is enabled.
+  codexHome = config.home.sessionVariables.CODEX_HOME or "${config.home.homeDirectory}/.codex";
 in
 {
   programs.codex = {
     enable = true;
-    # Manage settings only on the Mac until we have a verified Darwin package.
-    package = if pkgs.stdenv.hostPlatform.isLinux then pkgs.callPackage ../../pkgs/codex { } else null;
+    package = pkgs.callPackage ../../pkgs/codex { };
     mutableSettings = true;
     inherit (policy) settings;
   };
+
+  # Both settings mergers run after linkGeneration. Make the directory private first.
+  home.activation.codexHome = lib.hm.dag.entryBetween [ "linkGeneration" ] [ "writeBoundary" ] ''
+    run ${pkgs.coreutils}/bin/install -d -m 700 -- ${lib.escapeShellArg codexHome}
+  '';
 
   # If started explicitly, the daemon reads its own updater preference. The
   # daemon_updates feature is only enforced via system requirements, not config.toml.
@@ -23,7 +29,7 @@ in
   home.activation.codexDaemonSettings = lib.hm.dag.entryAfter [ "linkGeneration" ] (
     lib.hm.generators.mkImpureConfigMerger {
       inherit pkgs;
-      path = "${config.home.homeDirectory}/.codex/app-server-daemon/settings.json";
+      path = "${codexHome}/app-server-daemon/settings.json";
       format = "json";
       mode = "600";
       empty = "{}";

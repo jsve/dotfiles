@@ -108,16 +108,17 @@ just gc               # Run garbage collection
 archive against OpenAI's GitHub Actions workflow for that tag and checks the package
 metadata before replacing [release.json](pkgs/codex/release.json). Commit the pin,
 then run `just switch` and `just flowdora clanker-update` on JsFlowdora. The pin
-covers Fedora and the boxes. On macOS, Home Manager only manages settings.
+covers Fedora and the boxes. This repo leaves Codex and its settings alone on macOS.
 
 The CLI and T3's app-server share [one policy](pkgs/codex/settings.nix) that disables
 analytics, feedback, OpenTelemetry export, update checks, automatic updates and
 automatic daemon startup.
 
-- On Fedora and macOS, Home Manager merges the policy into the configured user's
-  `~/.codex/config.toml` and `~/.codex/app-server-daemon/settings.json`. Both files
-  stay writable. Activation preserves other settings, reformats the files and
-  drops comments. Profiles and explicit overrides can change these defaults.
+- On Fedora, Home Manager sets the Codex directory to mode `0700` before merging
+  the policy into `config.toml` and `app-server-daemon/settings.json`. The directory
+  defaults to `~/.codex` and follows Home Manager's XDG location when enabled.
+  Both files stay writable. Activation preserves other settings, reformats the
+  files and drops comments. Profiles and explicit overrides can change these defaults.
 - On the boxes, NixOS enforces the policy for every user through
   `/etc/codex/managed_config.toml` and `/etc/codex/requirements.toml`. This includes
   `clanker` even when T3 selects a different `CODEX_HOME`.
