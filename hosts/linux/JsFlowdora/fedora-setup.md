@@ -50,18 +50,16 @@ GNOME power modes (via tuned-ppd) set the ASUS firmware profile: Power saver →
 
 ## GPU compute with ROCm (HIP)
 
-Installed ROCm on 2026-12-14 to use the Radeon 8060S (Strix Halo) for HIP workloads
-such as rendering with Blender's Cycles engine. Used Fedora's packages so DNF
-updates ROCm with the rest of the system. Added my account to the `render` and
-`video` groups for GPU access.
+Installed ROCm to use the Radeon 8060S (Strix Halo) for HIP workloads like
+rendering in Blender Cycles. Used Fedora's packages so DNF handles updates.
+Added my account to the `render` and `video` groups for GPU access.
 
 ```bash
 sudo dnf install rocm-hip rocminfo
 sudo usermod -aG render,video "$USER"
 ```
 
-The new group memberships take effect after logging out and back in.
-If ROCm detects the GPU, `rocminfo | grep gfx` should list `gfx1151`.
+A session restart is likely required for the new group memberships to take effect.
 
 ## Hyprland (via Nix + home-manager)
 
