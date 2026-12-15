@@ -48,18 +48,20 @@ set TemporaryTimeout = 0 (was = 30 and commented)
 
 GNOME power modes (via tuned-ppd) set the ASUS firmware profile: Power saver → `quiet`, Balanced → `balanced`, Performance → `performance`. Each sets real power limits, not just fans. Measured under CPU stress: Balanced holds ~52 W; Performance peaks ~85 W, then holds ~70 W.
 
-## ROCm (HIP)
+## GPU compute with ROCm (HIP)
 
-Added 2026-12-14 so GPU compute runs on the Radeon 8060S (Strix Halo, `gfx1151`), e.g. Blender's Cycles renderer on the GPU through HIP. `rocminfo` shows whether ROCm sees the GPU.
+Installed ROCm on 2026-12-14 to use the Radeon 8060S (Strix Halo) for HIP workloads
+such as rendering with Blender's Cycles engine. Used Fedora's packages so DNF
+updates ROCm with the rest of the system. Added my account to the `render` and
+`video` groups for GPU access.
 
 ```bash
 sudo dnf install rocm-hip rocminfo
-sudo usermod -aG render,video "$USER" # access to the GPU devices; applies after logging out and back in
+sudo usermod -aG render,video "$USER"
 ```
 
-From Fedora's own packages rather than Nix: Fedora builds ROCm for its kernel and Mesa and keeps it updated, while ROCm from Nix on a non-NixOS system runs into the same driver problems that nixGL works around for Hyprland.
-
-Check: `rocminfo | grep gfx` should list `gfx1151`.
+The new group memberships take effect after logging out and back in.
+If ROCm detects the GPU, `rocminfo | grep gfx` should list `gfx1151`.
 
 ## Hyprland (via Nix + home-manager)
 
